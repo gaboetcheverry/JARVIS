@@ -577,7 +577,9 @@ export function MediaStudioPanel({
                   src={generatedVideoUrl}
                   controls
                   autoPlay
+                  muted
                   loop
+                  playsInline
                   className="w-full max-h-[380px]"
                 />
               </div>

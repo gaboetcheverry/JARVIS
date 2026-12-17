@@ -7,7 +7,6 @@
 @layer base {
   body {
     @apply bg-[#050505] text-[#42d1f5];
-    cursor: crosshair;
   }
 }
 

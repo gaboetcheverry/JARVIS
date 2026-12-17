@@ -22,14 +22,20 @@ import {
   type GmailMessageItem,
 } from '../services/gmailService';
 import { getGeminiResponse, GeminiError } from '../services/geminiService';
+import { MarkdownText } from './MarkdownText';
 
-export function GmailPanel() {
+interface GmailPanelProps {
+  initialQuery?: string;
+  searchTrigger?: number;
+}
+
+export function GmailPanel({ initialQuery = '', searchTrigger = 0 }: GmailPanelProps) {
   const [needsAuth, setNeedsAuth] = useState(true);
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
-  const [query, setQuery] = useState('Ice mexico');
+  const [query, setQuery] = useState(initialQuery);
   const [messages, setMessages] = useState<GmailMessageItem[]>([]);
   const [selectedMessage, setSelectedMessage] = useState<GmailMessageItem | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -73,6 +79,15 @@ export function GmailPanel() {
     );
     return () => unsubscribe();
   }, []);
+
+  useEffect(() => {
+    if (searchTrigger > 0) {
+      setQuery(initialQuery);
+      if (accessToken) {
+        void runSearch(accessToken, initialQuery);
+      }
+    }
+  }, [initialQuery, searchTrigger, accessToken, runSearch]);
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
@@ -129,7 +144,10 @@ export function GmailPanel() {
     setSummary(null);
     try {
       const prompt = `Resume este correo electrónico en español de forma muy clara, breve y directa en viñetas:\n\nDe: ${selectedMessage.from}\nAsunto: ${selectedMessage.subject}\nFecha: ${selectedMessage.date}\n\nContenido:\n${selectedMessage.body.slice(0, 6000)}`;
-      const res = await getGeminiResponse(prompt, [], { model: 'gemini-4-hydrogen' });
+      const res = await getGeminiResponse(prompt, [], {
+        model: 'gemini-4-hydrogen',
+        disableTools: true,
+      });
       setSummary(res.text);
     } catch (err) {
       setSummary(
@@ -151,7 +169,7 @@ export function GmailPanel() {
             Módulo Gmail · J.A.R.V.Y.S.
           </h2>
           <p className="text-xs text-white/75 leading-relaxed">
-            Inicia sesión con tu cuenta de Google para buscar y leer tus correos electrónicos (como tu último correo de <span className="text-[#42d1f5]">Ice Mexico</span>) directamente aquí.
+            Inicia sesión con tu cuenta de Google para buscar, leer y resumir tus correos electrónicos directamente desde J.A.R.V.Y.S.
           </p>
         </div>
 
@@ -188,7 +206,7 @@ export function GmailPanel() {
                 <path fill="none" d="M0 0h48v48H0z" />
               </svg>
             </span>
-            <span>{isLoggingIn ? 'Conectando...' : 'Sign in with Google'}</span>
+            <span>{isLoggingIn ? 'Conectando...' : 'Iniciar sesión con Google'}</span>
           </button>
         </div>
 
@@ -225,7 +243,7 @@ export function GmailPanel() {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar correos (ej. Ice mexico, from:..., asunto)..."
+              placeholder="Buscar correos (ej. from:..., asunto, is:unread)..."
               className="w-full bg-transparent text-sm text-white placeholder-[#42d1f5]/40 focus:outline-none"
             />
           </div>
@@ -243,17 +261,24 @@ export function GmailPanel() {
           <span className="opacity-60 uppercase tracking-wider">Accesos rápidos:</span>
           <button
             type="button"
-            onClick={() => void handleQuickFilter('Ice mexico')}
-            className="px-2.5 py-1 rounded border border-[#42d1f5]/30 bg-black/40 hover:bg-[#42d1f5]/15 cursor-pointer"
-          >
-            Ice mexico
-          </button>
-          <button
-            type="button"
             onClick={() => void handleQuickFilter('')}
             className="px-2.5 py-1 rounded border border-[#42d1f5]/30 bg-black/40 hover:bg-[#42d1f5]/15 cursor-pointer"
           >
             Recientes
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleQuickFilter('is:unread')}
+            className="px-2.5 py-1 rounded border border-[#42d1f5]/30 bg-black/40 hover:bg-[#42d1f5]/15 cursor-pointer"
+          >
+            No leídos
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleQuickFilter('has:attachment')}
+            className="px-2.5 py-1 rounded border border-[#42d1f5]/30 bg-black/40 hover:bg-[#42d1f5]/15 cursor-pointer"
+          >
+            Con adjuntos
           </button>
         </div>
       </div>
@@ -334,11 +359,11 @@ export function GmailPanel() {
               </div>
 
               {summary && (
-                <div className="p-3 rounded border border-[#42d1f5]/35 bg-[#42d1f5]/10 text-xs text-white whitespace-pre-wrap space-y-1">
+                <div className="p-3 rounded border border-[#42d1f5]/35 bg-[#42d1f5]/10 text-xs text-white space-y-1.5">
                   <span className="text-[10px] uppercase tracking-wider text-[#42d1f5] block">
                     Resumen Stark:
                   </span>
-                  <p>{summary}</p>
+                  <MarkdownText content={summary} />
                 </div>
               )}
 

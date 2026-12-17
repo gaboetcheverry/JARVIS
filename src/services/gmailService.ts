@@ -42,6 +42,14 @@ function decodeBase64UrlUtf8(data: string): string {
 }
 
 function stripHtmlTags(html: string): string {
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    doc.querySelectorAll('script, style, noscript').forEach((el) => el.remove());
+    doc.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+    const text = doc.body?.textContent ?? '';
+    return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
   return html
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')

@@ -30,6 +30,7 @@ export interface ClientAction {
 }
 
 export interface ChatTurn {
+  id: string;
   role: 'user' | 'jarvis';
   text: string;
   sources?: SearchSource[];
@@ -38,6 +39,13 @@ export interface ChatTurn {
   videoUrl?: string;
   videoInteractionId?: string;
   navigateTab?: { label: string; tab: 'gmail' | 'maps' | 'image' | 'video' };
+}
+
+export function createTurnId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
 export interface ChatResponseData {

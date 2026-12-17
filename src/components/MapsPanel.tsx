@@ -23,6 +23,7 @@ import {
 interface MapsPanelProps {
   apiKey: string;
   initialQuery?: string;
+  searchTrigger?: number;
 }
 
 interface SelectedPlaceInfo {
@@ -38,7 +39,7 @@ interface RouteSummary {
 
 type TravelModeOption = 'DRIVING' | 'WALKING' | 'BICYCLING' | 'TRANSIT';
 
-const DEFAULT_CENTER: google.maps.LatLngLiteral = { lat: 37.7749, lng: -122.4194 };
+const DEFAULT_CENTER: google.maps.LatLngLiteral = { lat: 19.4326, lng: -99.1332 };
 
 function checkQuotaError(err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
@@ -64,12 +65,14 @@ function MapsInner({
   userLocation,
   setUserLocation,
   initialQuery,
+  searchTrigger,
 }: {
   selectedPlace: SelectedPlaceInfo | null;
   setSelectedPlace: (p: SelectedPlaceInfo | null) => void;
   userLocation: google.maps.LatLngLiteral | null;
   setUserLocation: (loc: google.maps.LatLngLiteral | null) => void;
   initialQuery?: string;
+  searchTrigger?: number;
 }) {
   const map = useMap();
   const placesLib = useMapsLibrary('places');
@@ -86,7 +89,7 @@ function MapsInner({
     if (initialQuery) {
       setSearchInput(initialQuery);
     }
-  }, [initialQuery]);
+  }, [initialQuery, searchTrigger]);
 
   // InfoWindow anchor state
   const [markerInstance, setMarkerInstance] =
@@ -301,6 +304,12 @@ function MapsInner({
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && suggestions.length > 0) {
+                  e.preventDefault();
+                  void handleSelectSuggestion(suggestions[0]);
+                }
+              }}
               placeholder="Buscar lugares, direcciones o puntos de interés..."
               className="w-full bg-transparent text-sm text-white placeholder-[#42d1f5]/40 focus:outline-none"
             />
@@ -310,13 +319,15 @@ function MapsInner({
           {suggestions.length > 0 && (
             <ul className="absolute left-0 right-0 mt-1 bg-[#0a0f14] border border-[#42d1f5]/35 rounded-lg shadow-xl z-30 max-h-60 overflow-y-auto divide-y divide-[#42d1f5]/10">
               {suggestions.map((s, idx) => (
-                <li
-                  key={idx}
-                  onClick={() => void handleSelectSuggestion(s)}
-                  className="px-3 py-2.5 text-xs text-white/85 hover:bg-[#42d1f5]/15 cursor-pointer flex items-center gap-2"
-                >
-                  <MapPin size={13} className="text-[#42d1f5] shrink-0" />
-                  <span>{s.placePrediction?.text.text}</span>
+                <li key={s.placePrediction?.placeId ?? idx}>
+                  <button
+                    type="button"
+                    onClick={() => void handleSelectSuggestion(s)}
+                    className="w-full text-left px-3 py-2.5 text-xs text-white/85 hover:bg-[#42d1f5]/15 focus-visible:bg-[#42d1f5]/20 focus:outline-none cursor-pointer flex items-center gap-2"
+                  >
+                    <MapPin size={13} className="text-[#42d1f5] shrink-0" />
+                    <span>{s.placePrediction?.text.text}</span>
+                  </button>
                 </li>
               ))}
             </ul>
@@ -416,7 +427,6 @@ function MapsInner({
             defaultCenter={DEFAULT_CENTER}
             defaultZoom={12}
             gestureHandling="greedy"
-            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
             style={{ width: '100%', height: '100%' }}
           >
             {userLocation && (
@@ -463,7 +473,7 @@ function MapsInner({
   );
 }
 
-export function MapsPanel({ apiKey, initialQuery }: MapsPanelProps) {
+export function MapsPanel({ apiKey, initialQuery, searchTrigger }: MapsPanelProps) {
   const [selectedPlace, setSelectedPlace] = useState<SelectedPlaceInfo | null>(null);
   const [userLocation, setUserLocation] = useState<google.maps.LatLngLiteral | null>(null);
 
@@ -482,13 +492,14 @@ export function MapsPanel({ apiKey, initialQuery }: MapsPanelProps) {
   }
 
   return (
-    <APIProvider apiKey={apiKey} language="es" region="US">
+    <APIProvider apiKey={apiKey} language="es" region="MX">
       <MapsInner
         selectedPlace={selectedPlace}
         setSelectedPlace={setSelectedPlace}
         userLocation={userLocation}
         setUserLocation={setUserLocation}
         initialQuery={initialQuery}
+        searchTrigger={searchTrigger}
       />
     </APIProvider>
   );
