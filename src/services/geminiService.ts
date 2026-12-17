@@ -13,11 +13,24 @@ export class GeminiError extends Error {
   }
 }
 
-export type ChatModelId =
-  | 'gemini-4-hydrogen'
-  | 'gemini-3.1-flash-lite'
-  | 'gemini-4-argon'
-  | 'gemini-4-carbon';
+export type ChatProvider = 'nvidia' | 'gemini';
+export type ChatModelId = string;
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  hint: string;
+  provider: ChatProvider;
+}
+
+export interface PublicAppConfig {
+  mapsApiKey: string;
+  chatProvider: ChatProvider;
+  defaultModel: string;
+  availableModels: ModelOption[];
+  geminiConfigured: boolean;
+  nvidiaConfigured: boolean;
+}
 
 export interface SearchSource {
   title: string;
@@ -305,6 +318,10 @@ export async function getGeminiTTS(text: string): Promise<string | null> {
       body: JSON.stringify({ text }),
     });
 
+    if (response.status === 204) {
+      return null;
+    }
+
     if (!response.ok) {
       console.error('Error generating TTS from server:', response.status);
       return null;
@@ -381,12 +398,12 @@ export async function pollVideoGeneration(
   return parseJsonOrThrow<VideoGenerationStatus>(response);
 }
 
-export async function fetchPublicConfig(): Promise<{ mapsApiKey: string }> {
+export async function fetchPublicConfig(): Promise<PublicAppConfig | null> {
   try {
     const res = await fetch('/api/config');
-    if (!res.ok) return { mapsApiKey: '' };
-    return (await res.json()) as { mapsApiKey: string };
+    if (!res.ok) return null;
+    return (await res.json()) as PublicAppConfig;
   } catch {
-    return { mapsApiKey: '' };
+    return null;
   }
 }

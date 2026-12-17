@@ -2,6 +2,11 @@ import "dotenv/config";
 import express, { type Request, type Response } from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  getActiveChatProvider,
+  getAvailableModelsForProvider,
+  resolveChatModel,
+} from "./server/config.ts";
 import { requireApiAccess, securityHeaders } from "./server/middleware.ts";
 import { createGeminiRouter } from "./server/routes/gemini.ts";
 
@@ -19,21 +24,32 @@ async function startServer() {
   app.use(securityHeaders);
 
   app.get("/api/health", (_req: Request, res: Response) => {
+    const chatProvider = getActiveChatProvider();
     res.json({
       status: "ok",
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.round(process.uptime()),
+      chatProvider,
+      nvidiaConfigured: Boolean(process.env.NVIDIA_API_KEY?.trim()),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     });
   });
 
-  // Public client configuration (Maps JS API key injected at runtime)
+  // Public client configuration (provider, models & Maps JS API key)
   app.get("/api/config", (_req: Request, res: Response) => {
+    const chatProvider = getActiveChatProvider();
     const mapsApiKey =
       process.env.VITE_GOOGLE_MAPS_API_KEY ||
       process.env.GOOGLE_MAPS_API_KEY ||
       "";
-    res.json({ mapsApiKey });
+    res.json({
+      mapsApiKey,
+      chatProvider,
+      defaultModel: resolveChatModel(chatProvider, undefined),
+      availableModels: getAvailableModelsForProvider(chatProvider),
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      nvidiaConfigured: Boolean(process.env.NVIDIA_API_KEY?.trim()),
+    });
   });
 
   app.use("/api/gemini", requireApiAccess, createGeminiRouter());
@@ -54,8 +70,9 @@ async function startServer() {
   }
 
   app.listen(PORT, "0.0.0.0", () => {
+    const provider = getActiveChatProvider().toUpperCase();
     console.log(
-      `J.A.R.V.Y.S. server (${isProd ? "production" : "development"}) listening on http://localhost:${PORT}`
+      `J.A.R.V.Y.S. server (${isProd ? "production" : "development"} · ${provider}) listening on http://localhost:${PORT}`
     );
   });
 }

@@ -1,10 +1,12 @@
 import express, { type Request, type Response } from "express";
 import { Modality, type Content, type FunctionCall } from "@google/genai";
 import {
-  ALLOWED_CHAT_MODELS,
   JARVIS_TOOLS,
   LIMITS,
   buildSystemInstruction,
+  getActiveChatProvider,
+  resolveChatModel,
+  type ChatProvider,
 } from "../config.ts";
 import {
   classifyGeminiError,
@@ -17,11 +19,13 @@ import {
   withRetry,
   type ClassifiedError,
 } from "../gemini.ts";
+import { NvidiaApiError, sendNvidiaChat, streamNvidiaChat } from "../nvidia.ts";
 import { createRateLimiter } from "../middleware.ts";
 
 const INTERACTION_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 
 interface PreparedChatContext {
+  provider: ChatProvider;
   trimmedMessage: string;
   effectiveModel: string;
   enableSearch: boolean;
@@ -66,14 +70,12 @@ function prepareChatContext(body: unknown):
     };
   }
 
-  let selectedModel = "gemini-4-hydrogen";
-  if (typeof model === "string" && ALLOWED_CHAT_MODELS.has(model)) {
-    selectedModel = model;
-  }
-
-  const enableSearch = Boolean(useSearch);
+  const provider = getActiveChatProvider();
+  const enableSearch = provider === "gemini" && Boolean(useSearch);
   const allowTools = !Boolean(disableTools);
-  const effectiveModel = enableSearch ? "gemini-4-hydrogen" : selectedModel;
+  const selectedModel = resolveChatModel(provider, model);
+  const effectiveModel =
+    provider === "gemini" && enableSearch ? "gemini-4-hydrogen" : selectedModel;
 
   const tools: Array<Record<string, unknown>> = [];
   if (enableSearch) {
@@ -86,6 +88,7 @@ function prepareChatContext(body: unknown):
   return {
     ok: true,
     ctx: {
+      provider,
       trimmedMessage: message.trim(),
       effectiveModel,
       enableSearch,
@@ -95,6 +98,17 @@ function prepareChatContext(body: unknown):
       systemInstruction: buildSystemInstruction(systemInstruction, allowTools),
     },
   };
+}
+
+function classifyProviderError(error: unknown, modelName: string): ClassifiedError {
+  if (error instanceof NvidiaApiError) {
+    return {
+      status: error.status,
+      errorType: error.errorType,
+      message: error.message,
+    };
+  }
+  return classifyGeminiError(error, modelName);
 }
 
 type ToolExecutionResult =
@@ -231,7 +245,7 @@ async function executeToolCall(
   return null;
 }
 
-function createChatSession(ctx: PreparedChatContext) {
+function createGeminiChatSession(ctx: PreparedChatContext) {
   const ai = getAiClient(ctx.enableSearch ? "v1beta" : undefined);
   return ai.chats.create({
     model: ctx.effectiveModel,
@@ -260,7 +274,7 @@ export function createGeminiRouter() {
   });
   const pollLimiter = createRateLimiter({ windowMs: 60_000, max: 60 });
 
-  // Multi-turn Gemini chat (JSON response)
+  // Multi-turn chat (JSON response — supports NVIDIA NIM & Gemini)
   router.post("/chat", chatLimiter, smallJson, async (req: Request, res: Response) => {
     const prepared = prepareChatContext(req.body);
     if (!prepared.ok) {
@@ -270,12 +284,31 @@ export function createGeminiRouter() {
 
     const { ctx } = prepared;
     try {
-      const response = await withRetry(async () => {
-        const chat = createChatSession(ctx);
-        return chat.sendMessage({ message: ctx.trimmedMessage });
-      });
+      let text = "";
+      let functionCalls: FunctionCall[] | undefined;
+      let sources: Array<{ title: string; uri: string }> = [];
 
-      const functionCalls = response.functionCalls;
+      if (ctx.provider === "nvidia") {
+        const result = await sendNvidiaChat({
+          model: ctx.effectiveModel,
+          systemInstruction: ctx.systemInstruction,
+          history: ctx.formattedHistory,
+          message: ctx.trimmedMessage,
+          allowTools: ctx.allowTools,
+          includeGeminiMediaTools: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        });
+        text = result.text;
+        functionCalls = result.functionCalls;
+      } else {
+        const response = await withRetry(async () => {
+          const chat = createGeminiChatSession(ctx);
+          return chat.sendMessage({ message: ctx.trimmedMessage });
+        });
+        text = response.text || "";
+        functionCalls = response.functionCalls;
+        sources = ctx.enableSearch ? extractGroundingSources(response) : [];
+      }
+
       if (functionCalls && functionCalls.length > 0) {
         const toolResult = await executeToolCall(
           functionCalls[0],
@@ -295,12 +328,10 @@ export function createGeminiRouter() {
         }
       }
 
-      const text = response.text || "";
-      const sources = ctx.enableSearch ? extractGroundingSources(response) : [];
       res.json({ text, sources, modelUsed: ctx.effectiveModel });
     } catch (error) {
-      console.error("Gemini Chat API Error:", error);
-      const classified = classifyGeminiError(error, ctx.effectiveModel);
+      console.error("Chat API Error:", error);
+      const classified = classifyProviderError(error, ctx.effectiveModel);
       res.status(classified.status).json({
         errorType: classified.errorType,
         message: classified.message,
@@ -308,7 +339,7 @@ export function createGeminiRouter() {
     }
   });
 
-  // Multi-turn Gemini chat with Server-Sent Events (SSE) streaming
+  // Multi-turn chat with Server-Sent Events (SSE) streaming (NVIDIA NIM & Gemini)
   router.post("/chat/stream", chatLimiter, smallJson, async (req: Request, res: Response) => {
     const prepared = prepareChatContext(req.body);
     if (!prepared.ok) {
@@ -318,9 +349,11 @@ export function createGeminiRouter() {
 
     const { ctx } = prepared;
     let clientClosed = false;
+    const abortController = new AbortController();
     res.on("close", () => {
       if (!res.writableEnded) {
         clientClosed = true;
+        abortController.abort();
       }
     });
 
@@ -336,30 +369,54 @@ export function createGeminiRouter() {
     };
 
     try {
-      const chat = createChatSession(ctx);
-      const stream = await chat.sendMessageStream({ message: ctx.trimmedMessage });
-
       let fullText = "";
       let firstFunctionCall: FunctionCall | undefined;
-      let groundingResponse: Parameters<typeof extractGroundingSources>[0] | null = null;
+      let sources: Array<{ title: string; uri: string }> = [];
 
-      for await (const chunk of stream) {
-        if (clientClosed) break;
-
-        if (!firstFunctionCall && chunk.functionCalls && chunk.functionCalls.length > 0) {
-          firstFunctionCall = chunk.functionCalls[0];
-        }
-
-        if (chunk.candidates?.[0]?.groundingMetadata?.groundingChunks?.length) {
-          groundingResponse = chunk;
-        }
-
-        if (!firstFunctionCall) {
-          const piece = chunk.text;
-          if (piece) {
-            fullText += piece;
+      if (ctx.provider === "nvidia") {
+        const result = await streamNvidiaChat(
+          {
+            model: ctx.effectiveModel,
+            systemInstruction: ctx.systemInstruction,
+            history: ctx.formattedHistory,
+            message: ctx.trimmedMessage,
+            allowTools: ctx.allowTools,
+            includeGeminiMediaTools: Boolean(process.env.GEMINI_API_KEY?.trim()),
+            signal: abortController.signal,
+          },
+          (piece) => {
             sendEvent("delta", { text: piece });
           }
+        );
+        fullText = result.text;
+        firstFunctionCall = result.functionCalls[0];
+      } else {
+        const chat = createGeminiChatSession(ctx);
+        const stream = await chat.sendMessageStream({ message: ctx.trimmedMessage });
+        let groundingResponse: Parameters<typeof extractGroundingSources>[0] | null = null;
+
+        for await (const chunk of stream) {
+          if (clientClosed) break;
+
+          if (!firstFunctionCall && chunk.functionCalls && chunk.functionCalls.length > 0) {
+            firstFunctionCall = chunk.functionCalls[0];
+          }
+
+          if (chunk.candidates?.[0]?.groundingMetadata?.groundingChunks?.length) {
+            groundingResponse = chunk;
+          }
+
+          if (!firstFunctionCall) {
+            const piece = chunk.text;
+            if (piece) {
+              fullText += piece;
+              sendEvent("delta", { text: piece });
+            }
+          }
+        }
+
+        if (ctx.enableSearch && groundingResponse) {
+          sources = extractGroundingSources(groundingResponse);
         }
       }
 
@@ -388,10 +445,6 @@ export function createGeminiRouter() {
         }
       }
 
-      const sources =
-        ctx.enableSearch && groundingResponse
-          ? extractGroundingSources(groundingResponse)
-          : [];
       sendEvent("done", {
         text: fullText,
         sources,
@@ -399,8 +452,12 @@ export function createGeminiRouter() {
       });
       res.end();
     } catch (error) {
-      console.error("Gemini Chat Stream API Error:", error);
-      const classified = classifyGeminiError(error, ctx.effectiveModel);
+      if (clientClosed) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      console.error("Chat Stream API Error:", error);
+      const classified = classifyProviderError(error, ctx.effectiveModel);
       sendEvent("error", {
         errorType: classified.errorType,
         message: classified.message,
@@ -409,7 +466,7 @@ export function createGeminiRouter() {
     }
   });
 
-  // Gemini Text-to-Speech
+  // Text-to-Speech (uses Gemini TTS when GEMINI_API_KEY is configured; 204 triggers browser fallback)
   router.post("/tts", chatLimiter, smallJson, async (req: Request, res: Response) => {
     try {
       const { text } = req.body as { text?: unknown };
@@ -418,6 +475,11 @@ export function createGeminiRouter() {
           errorType: "UNKNOWN",
           message: "Texto vacío para síntesis de voz.",
         });
+        return;
+      }
+
+      if (!process.env.GEMINI_API_KEY?.trim()) {
+        res.status(204).end();
         return;
       }
 
@@ -477,7 +539,7 @@ export function createGeminiRouter() {
     }
   });
 
-  // Create & Edit Images
+  // Create & Edit Images (requires GEMINI_API_KEY)
   router.post("/image", mediaLimiter, mediaJson, async (req: Request, res: Response) => {
     const modelName = "gemini-nano-banana-2.1";
     try {
@@ -530,7 +592,7 @@ export function createGeminiRouter() {
     }
   });
 
-  // Text-to-Video & Image-to-Video
+  // Text-to-Video & Image-to-Video (requires GEMINI_API_KEY)
   router.post("/video", mediaLimiter, mediaJson, async (req: Request, res: Response) => {
     const modelName = "gemini-omni-1.2-flash";
     try {

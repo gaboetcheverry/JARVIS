@@ -1,7 +1,13 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import express, { type Request, type Response } from "express";
-import { buildSystemInstruction, DEFAULT_JARVIS_INSTRUCTION, LIMITS } from "../config.ts";
+import {
+  buildSystemInstruction,
+  DEFAULT_JARVIS_INSTRUCTION,
+  getActiveChatProvider,
+  LIMITS,
+  resolveChatModel,
+} from "../config.ts";
 import {
   classifyGeminiError,
   ensureWavBuffer,
@@ -9,6 +15,13 @@ import {
   extractVideoUrl,
   normalizeHistory,
 } from "../gemini.ts";
+import {
+  buildNvidiaMessages,
+  buildNvidiaTools,
+  classifyNvidiaHttpError,
+  parseNvidiaSseDataLine,
+  stripThinkTags,
+} from "../nvidia.ts";
 import { createRateLimiter, requireApiAccess, securityHeaders } from "../middleware.ts";
 import { createGeminiRouter } from "../routes/gemini.ts";
 
@@ -215,18 +228,23 @@ describe("server/middleware", () => {
 });
 
 describe("server/routes/gemini SSE POST", () => {
-  const originalApiKey = process.env.GEMINI_API_KEY;
+  const originalGeminiKey = process.env.GEMINI_API_KEY;
+  const originalNvidiaKey = process.env.NVIDIA_API_KEY;
+  const originalProvider = process.env.AI_PROVIDER;
 
   afterEach(() => {
-    if (originalApiKey === undefined) {
-      delete process.env.GEMINI_API_KEY;
-    } else {
-      process.env.GEMINI_API_KEY = originalApiKey;
-    }
+    if (originalGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalGeminiKey;
+    if (originalNvidiaKey === undefined) delete process.env.NVIDIA_API_KEY;
+    else process.env.NVIDIA_API_KEY = originalNvidiaKey;
+    if (originalProvider === undefined) delete process.env.AI_PROVIDER;
+    else process.env.AI_PROVIDER = originalProvider;
   });
 
   it("emits an SSE error event (not an empty stream) on POST /chat/stream when API key is missing", async () => {
     delete process.env.GEMINI_API_KEY;
+    delete process.env.NVIDIA_API_KEY;
+    delete process.env.AI_PROVIDER;
     const app = express();
     app.use("/api/gemini", createGeminiRouter());
     const server = await new Promise<import("node:http").Server>((resolve) => {
@@ -247,8 +265,85 @@ describe("server/routes/gemini SSE POST", () => {
       const body = await res.text();
       assert.ok(body.includes("event: error"), `Expected SSE error event, got: ${body}`);
       assert.ok(body.includes("API_KEY"));
+
+      // TTS returns 204 when GEMINI_API_KEY is unset so browser speechSynthesis takes over cleanly
+      const ttsRes = await fetch(`http://127.0.0.1:${addr.port}/api/gemini/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "Hola Señor" }),
+      });
+      assert.equal(ttsRes.status, 204);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe("server/nvidia provider & utilities", () => {
+  const originalNvidiaKey = process.env.NVIDIA_API_KEY;
+  const originalProvider = process.env.AI_PROVIDER;
+  const originalNvidiaModel = process.env.NVIDIA_MODEL;
+
+  afterEach(() => {
+    if (originalNvidiaKey === undefined) delete process.env.NVIDIA_API_KEY;
+    else process.env.NVIDIA_API_KEY = originalNvidiaKey;
+    if (originalProvider === undefined) delete process.env.AI_PROVIDER;
+    else process.env.AI_PROVIDER = originalProvider;
+    if (originalNvidiaModel === undefined) delete process.env.NVIDIA_MODEL;
+    else process.env.NVIDIA_MODEL = originalNvidiaModel;
+  });
+
+  it("auto-selects nvidia when NVIDIA_API_KEY is set and respects NVIDIA_MODEL override", () => {
+    delete process.env.AI_PROVIDER;
+    process.env.NVIDIA_API_KEY = "nvapi-test";
+    process.env.NVIDIA_MODEL = "meta/llama-3.1-405b-instruct";
+
+    assert.equal(getActiveChatProvider(), "nvidia");
+    assert.equal(resolveChatModel("nvidia", undefined), "meta/llama-3.1-405b-instruct");
+    assert.equal(
+      resolveChatModel("nvidia", "qwen/qwen2.5-72b-instruct"),
+      "qwen/qwen2.5-72b-instruct"
+    );
+  });
+
+  it("converts history to OpenAI messages and filters Gemini-only media tools when Gemini is absent", () => {
+    const msgs = buildNvidiaMessages(
+      "System prompt",
+      [
+        { role: "user", parts: [{ text: "Hola" }] },
+        { role: "model", parts: [{ text: "A sus órdenes, Señor." }] },
+      ],
+      "Abre el mapa"
+    );
+    assert.deepEqual(msgs, [
+      { role: "system", content: "System prompt" },
+      { role: "user", content: "Hola" },
+      { role: "assistant", content: "A sus órdenes, Señor." },
+      { role: "user", content: "Abre el mapa" },
+    ]);
+
+    const nvidiaOnlyTools = buildNvidiaTools(false).map((t) => t.function.name);
+    assert.deepEqual(nvidiaOnlyTools, ["search_gmail", "open_map"]);
+
+    const allTools = buildNvidiaTools(true).map((t) => t.function.name);
+    assert.equal(allTools.length, 4);
+  });
+
+  it("parses NVIDIA SSE delta chunks, tool call deltas, [DONE] and strips <think> tags", () => {
+    assert.deepEqual(parseNvidiaSseDataLine("data: [DONE]"), { done: true });
+
+    const textChunk = parseNvidiaSseDataLine(
+      'data: {"choices":[{"delta":{"content":"Hola Señor"}}]}'
+    );
+    assert.equal(textChunk?.textDelta, "Hola Señor");
+
+    const toolChunk = parseNvidiaSseDataLine(
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"open_map","arguments":"{\\"query\\":\\"CDMX\\"}"}}]}}]}'
+    );
+    assert.equal(toolChunk?.toolCallDeltas?.[0]?.name, "open_map");
+
+    assert.equal(stripThinkTags("<think>razonamiento</think>\nA sus órdenes, Señor."), "A sus órdenes, Señor.");
+    assert.equal(classifyNvidiaHttpError(401, "Unauthorized", "meta/llama-3.3-70b-instruct").errorType, "API_KEY");
+    assert.equal(classifyNvidiaHttpError(429, "Rate limit", "meta/llama-3.3-70b-instruct").errorType, "QUOTA");
   });
 });

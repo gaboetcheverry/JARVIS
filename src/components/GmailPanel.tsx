@@ -145,7 +145,6 @@ export function GmailPanel({ initialQuery = '', searchTrigger = 0 }: GmailPanelP
     try {
       const prompt = `Resume este correo electrónico en español de forma muy clara, breve y directa en viñetas:\n\nDe: ${selectedMessage.from}\nAsunto: ${selectedMessage.subject}\nFecha: ${selectedMessage.date}\n\nContenido:\n${selectedMessage.body.slice(0, 6000)}`;
       const res = await getGeminiResponse(prompt, [], {
-        model: 'gemini-4-hydrogen',
         disableTools: true,
       });
       setSummary(res.text);

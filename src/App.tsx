@@ -46,7 +46,9 @@ import {
   GeminiError,
   GeminiErrorType,
   type ChatModelId,
+  type ChatProvider,
   type ChatTurn,
+  type ModelOption,
 } from './services/geminiService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MarkdownText } from './components/MarkdownText';
@@ -84,11 +86,11 @@ const STORAGE_KEYS = {
   SETTINGS: 'jarvis_chat_settings_v1',
 } as const;
 
-const MODEL_OPTIONS: Array<{ id: ChatModelId; label: string; hint: string }> = [
-  { id: 'gemini-4-hydrogen', label: 'Hydrogen', hint: 'General (Predeterminado)' },
-  { id: 'gemini-3.1-flash-lite', label: 'Flash Lite', hint: 'Ultra rápido' },
-  { id: 'gemini-4-argon', label: 'Argon', hint: 'Tareas complejas' },
-  { id: 'gemini-4-carbon', label: 'Carbon', hint: 'Razonamiento profundo' },
+const DEFAULT_MODEL_OPTIONS: ModelOption[] = [
+  { id: 'meta/llama-3.3-70b-instruct', label: 'Llama 3.3 70B', hint: 'General y herramientas', provider: 'nvidia' },
+  { id: 'qwen/qwen2.5-72b-instruct', label: 'Qwen 2.5 72B', hint: 'Multilingüe y análisis', provider: 'nvidia' },
+  { id: 'nvidia/llama-3.1-nemotron-70b-instruct', label: 'Nemotron 70B', hint: 'Alta precisión NVIDIA', provider: 'nvidia' },
+  { id: 'deepseek-ai/deepseek-r1', label: 'DeepSeek R1', hint: 'Razonamiento profundo', provider: 'nvidia' },
 ];
 
 const ROLE_PRESETS: Array<{ id: string; label: string; instruction: string }> = [
@@ -124,7 +126,6 @@ function createInitialGreeting(): ChatTurn[] {
       id: createTurnId(),
       role: 'jarvis',
       text: 'Sistemas en línea, Señor. Todos los módulos están operativos. ¿En qué puedo ayudarle hoy?',
-      modelUsed: 'gemini-4-hydrogen',
     },
   ];
 }
@@ -162,7 +163,7 @@ interface SavedSettings {
 
 function loadSavedSettings(): SavedSettings {
   const defaults: SavedSettings = {
-    selectedModel: 'gemini-4-hydrogen',
+    selectedModel: DEFAULT_MODEL_OPTIONS[0].id,
     useSearch: false,
     selectedRoleId: 'jarvis',
     systemInstruction: ROLE_PRESETS[0].instruction,
@@ -171,11 +172,11 @@ function loadSavedSettings(): SavedSettings {
     const raw = localStorage.getItem(STORAGE_KEYS.SETTINGS);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<SavedSettings>;
-    const validModel = MODEL_OPTIONS.some((m) => m.id === parsed.selectedModel)
-      ? (parsed.selectedModel as ChatModelId)
-      : defaults.selectedModel;
     return {
-      selectedModel: validModel,
+      selectedModel:
+        typeof parsed.selectedModel === 'string' && parsed.selectedModel.trim()
+          ? parsed.selectedModel
+          : defaults.selectedModel,
       useSearch: Boolean(parsed.useSearch),
       selectedRoleId:
         typeof parsed.selectedRoleId === 'string'
@@ -213,6 +214,9 @@ export default function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
+
+  const [chatProvider, setChatProvider] = useState<ChatProvider>('nvidia');
+  const [modelOptions, setModelOptions] = useState<ModelOption[]>(DEFAULT_MODEL_OPTIONS);
 
   // Chat configuration & multi-turn thread state
   const [selectedModel, setSelectedModel] = useState<ChatModelId>(
@@ -333,17 +337,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (mapsApiKey) return;
     let active = true;
     fetchPublicConfig().then((cfg) => {
-      if (active && cfg.mapsApiKey) {
-        setMapsApiKey(cfg.mapsApiKey);
+      if (!active || !cfg) return;
+      if (cfg.mapsApiKey) {
+        setMapsApiKey((prev) => prev || cfg.mapsApiKey);
+      }
+      setChatProvider(cfg.chatProvider);
+      if (Array.isArray(cfg.availableModels) && cfg.availableModels.length > 0) {
+        setModelOptions(cfg.availableModels);
+        setSelectedModel((prev) =>
+          cfg.availableModels.some((m) => m.id === prev) ? prev : cfg.defaultModel
+        );
+      }
+      if (cfg.chatProvider !== 'gemini') {
+        setUseSearch(false);
       }
     });
     return () => {
       active = false;
     };
-  }, [mapsApiKey]);
+  }, []);
 
   const appendJarvisTurn = useCallback((turn: Omit<ChatTurn, 'id' | 'role'>) => {
     setHistory((prev) => [...prev, { id: createTurnId(), role: 'jarvis', ...turn }]);
@@ -556,7 +570,7 @@ export default function App() {
               const summaryRes = await getGeminiResponse(
                 `Resume este correo en español de forma breve, clara y directa (menciona remitente, asunto, fecha y puntos clave):\n\nDe: ${latest.from}\nAsunto: ${latest.subject}\nFecha: ${latest.date}\n\nContenido:\n${latest.body.slice(0, 5000)}`,
                 [],
-                { model: 'gemini-4-hydrogen', disableTools: true }
+                { disableTools: true }
               );
               const finalSummary =
                 summaryRes.text ||
@@ -621,7 +635,8 @@ export default function App() {
             break;
           case GeminiErrorType.API_KEY:
             errorMsg =
-              'Señor, las credenciales de Gemini parecen ser inválidas o faltantes. Verifique GEMINI_API_KEY en el servidor.';
+              error.message ||
+              'Señor, las credenciales de la API parecen ser inválidas o faltantes. Verifique NVIDIA_API_KEY o GEMINI_API_KEY en el servidor.';
             break;
           case GeminiErrorType.SAFETY:
             errorMsg =
@@ -720,7 +735,7 @@ export default function App() {
           </span>
           <span className="flex items-center gap-1.5">
             <Zap size={13} />
-            MODO: MULTIMODAL
+            MOTOR: {chatProvider === 'nvidia' ? 'NVIDIA NIM' : 'GEMINI'}
           </span>
         </div>
 
@@ -883,12 +898,12 @@ export default function App() {
                   </label>
                   <select
                     id="model-select"
-                    value={useSearch ? 'gemini-4-hydrogen' : selectedModel}
-                    disabled={useSearch}
+                    value={useSearch && chatProvider === 'gemini' ? 'gemini-4-hydrogen' : selectedModel}
+                    disabled={useSearch && chatProvider === 'gemini'}
                     onChange={(e) => setSelectedModel(e.target.value as ChatModelId)}
                     className="bg-black/70 border border-[#42d1f5]/30 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#42d1f5] disabled:opacity-70"
                   >
-                    {MODEL_OPTIONS.map((m) => (
+                    {modelOptions.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.label} · {m.hint}
                       </option>
@@ -900,15 +915,21 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setUseSearch((prev) => !prev)}
-                    aria-pressed={useSearch}
-                    className={`px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 cursor-pointer transition-colors ${
-                      useSearch
-                        ? 'bg-[#42d1f5]/25 border-[#42d1f5] text-white'
-                        : 'bg-black/40 border-[#42d1f5]/25 text-[#42d1f5]/80 hover:border-[#42d1f5]/60'
+                    disabled={chatProvider !== 'gemini'}
+                    title={
+                      chatProvider !== 'gemini'
+                        ? 'Google Search Grounding requiere usar Gemini como proveedor'
+                        : 'Activar búsqueda web en tiempo real'
+                    }
+                    aria-pressed={useSearch && chatProvider === 'gemini'}
+                    className={`px-3 py-1.5 rounded border text-xs flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                      useSearch && chatProvider === 'gemini'
+                        ? 'bg-[#42d1f5]/25 border-[#42d1f5] text-white cursor-pointer'
+                        : 'bg-black/40 border-[#42d1f5]/25 text-[#42d1f5]/80 hover:border-[#42d1f5]/60 cursor-pointer'
                     }`}
                   >
                     <Search size={12} />
-                    <span>Búsqueda Google: {useSearch ? 'ON' : 'OFF'}</span>
+                    <span>Búsqueda Google: {useSearch && chatProvider === 'gemini' ? 'ON' : 'OFF'}</span>
                   </button>
 
                   <button
