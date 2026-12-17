@@ -129,12 +129,40 @@ export function stripThinkTags(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 }
 
+function extractNvidiaErrorDetail(bodyText: string): string {
+  if (!bodyText.trim()) return "";
+  try {
+    const parsed = JSON.parse(bodyText) as {
+      detail?: unknown;
+      title?: unknown;
+      message?: unknown;
+      error?: { message?: unknown } | string;
+    };
+    const candidates = [
+      typeof parsed.error === "object" && parsed.error ? parsed.error.message : parsed.error,
+      parsed.detail,
+      parsed.message,
+      parsed.title,
+    ];
+    for (const c of candidates) {
+      if (typeof c === "string" && c.trim()) {
+        return c.trim().slice(0, 180);
+      }
+    }
+  } catch {
+    // Plain text error body
+  }
+  return bodyText.trim().slice(0, 180);
+}
+
 export function classifyNvidiaHttpError(
   status: number,
   bodyText: string,
   model: string
 ): NvidiaApiError {
   const lower = bodyText.toLowerCase();
+  const detail = extractNvidiaErrorDetail(bodyText);
+
   if (status === 401 || status === 403 || lower.includes("unauthorized") || lower.includes("api key")) {
     return new NvidiaApiError(
       400,
@@ -149,7 +177,7 @@ export function classifyNvidiaHttpError(
       "Señor, se ha alcanzado el límite de peticiones de NVIDIA NIM. Intente nuevamente en unos momentos."
     );
   }
-  if (status === 404) {
+  if (status === 404 || lower.includes("not found")) {
     return new NvidiaApiError(
       400,
       "UNKNOWN",
@@ -166,7 +194,9 @@ export function classifyNvidiaHttpError(
   return new NvidiaApiError(
     status >= 400 && status < 600 ? status : 500,
     "UNKNOWN",
-    "Señor, NVIDIA NIM devolvió un error al procesar la solicitud."
+    detail
+      ? `Señor, NVIDIA NIM devolvió un error (${status}): ${detail}`
+      : `Señor, NVIDIA NIM devolvió un error (${status}) al procesar la solicitud.`
   );
 }
 
@@ -182,6 +212,53 @@ function parseToolArgs(rawArgs: string): Record<string, unknown> {
   }
 }
 
+async function fetchNvidiaCompletions(
+  baseUrl: string,
+  apiKey: string,
+  body: Record<string, unknown>,
+  stream: boolean,
+  signal?: AbortSignal
+): Promise<globalThis.Response> {
+  const doPost = async (payload: Record<string, unknown>) => {
+    try {
+      return await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          ...(stream ? { Accept: "text/event-stream" } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal,
+      });
+    } catch (err) {
+      console.error("NVIDIA NIM network error:", err);
+      throw new NvidiaApiError(
+        502,
+        "NETWORK",
+        "Señor, no se pudo establecer conexión con los servidores de NVIDIA NIM."
+      );
+    }
+  };
+
+  let res = await doPost(body);
+
+  // Some NVIDIA NIM deployments reject `tools` (especially with streaming) with 400/422.
+  // Retry cleanly without tools so chat keeps working seamlessly.
+  if ((res.status === 400 || res.status === 422) && "tools" in body) {
+    const firstErr = await res.text().catch(() => "");
+    console.warn(
+      `NVIDIA NIM rejected tools (${res.status}) for ${String(body.model)}; retrying without tools:`,
+      firstErr.slice(0, 300)
+    );
+    const { tools: _ignoredTools, ...fallbackBody } = body;
+    void _ignoredTools;
+    res = await doPost(fallbackBody);
+  }
+
+  return res;
+}
+
 export async function sendNvidiaChat(params: NvidiaChatParams): Promise<NvidiaChatResult> {
   const { apiKey, baseUrl } = getNvidiaConfig();
   const useTools = params.allowTools && modelSupportsTools(params.model);
@@ -193,28 +270,10 @@ export async function sendNvidiaChat(params: NvidiaChatParams): Promise<NvidiaCh
     temperature: 0.5,
     max_tokens: 1024,
     stream: false,
-    ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+    ...(tools.length > 0 ? { tools } : {}),
   };
 
-  let res: globalThis.Response;
-  try {
-    res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal: params.signal,
-    });
-  } catch (err) {
-    console.error("NVIDIA NIM network error:", err);
-    throw new NvidiaApiError(
-      502,
-      "NETWORK",
-      "Señor, no se pudo establecer conexión con los servidores de NVIDIA NIM."
-    );
-  }
+  const res = await fetchNvidiaCompletions(baseUrl, apiKey, body, false, params.signal);
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
@@ -306,29 +365,10 @@ export async function streamNvidiaChat(
     temperature: 0.5,
     max_tokens: 1024,
     stream: true,
-    ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
+    ...(tools.length > 0 ? { tools } : {}),
   };
 
-  let res: globalThis.Response;
-  try {
-    res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-        Accept: "text/event-stream",
-      },
-      body: JSON.stringify(body),
-      signal: params.signal,
-    });
-  } catch (err) {
-    console.error("NVIDIA NIM stream network error:", err);
-    throw new NvidiaApiError(
-      502,
-      "NETWORK",
-      "Señor, no se pudo establecer conexión con los servidores de NVIDIA NIM."
-    );
-  }
+  const res = await fetchNvidiaCompletions(baseUrl, apiKey, body, true, params.signal);
 
   if (!res.ok || !res.body) {
     const errText = await res.text().catch(() => "");
