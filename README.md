@@ -70,13 +70,14 @@ Asistente web inteligente inspirado en Stark Industries, construido con **React 
 | `npm run build` | Genera el bundle de producción en `dist/` |
 | `npm start` | Sirve `dist/` y la API en modo producción |
 | `npm run typecheck` | Verifica tipos con TypeScript (`strict: true`) |
+| `npm test` | Ejecuta las pruebas unitarias del backend (`node:test`) |
 | `npm run clean` | Elimina `dist/` (multiplataforma) |
 
 ## Endpoints principales
 
 - `GET /api/health` — estado del servidor y configuración de Gemini.
 - `GET /api/config` — configuración pública para el cliente (`mapsApiKey`).
-- `POST /api/gemini/chat` — chat multi-turno con herramientas y búsqueda web.
+- `POST /api/gemini/chat` / `POST /api/gemini/chat/stream` — chat multi-turno (JSON y streaming SSE) con herramientas y búsqueda web.
 - `POST /api/gemini/tts` — síntesis de voz en formato `audio/wav`.
 - `POST /api/gemini/image` — creación y edición de imágenes.
 - `POST /api/gemini/video` / `GET /api/gemini/video/:id` — generación y consulta de estado de video.

@@ -3,7 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useRef, useMemo, useCallback, type FormEvent } from 'react';
+import {
+  useState,
+  useEffect,
+  useRef,
+  useMemo,
+  useCallback,
+  lazy,
+  Suspense,
+  type FormEvent,
+} from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Mic,
@@ -30,6 +39,7 @@ import {
 } from 'lucide-react';
 import {
   getGeminiResponse,
+  streamGeminiResponse,
   pollVideoGeneration,
   fetchPublicConfig,
   createTurnId,
@@ -38,15 +48,29 @@ import {
   type ChatModelId,
   type ChatTurn,
 } from './services/geminiService';
-import { getAccessToken, clearAccessToken } from './services/googleAuth';
-import { searchGmailMessages, GmailAuthError } from './services/gmailService';
-import { MapsPanel } from './components/MapsPanel';
-import { MediaStudioPanel } from './components/MediaStudioPanel';
-import { GmailPanel } from './components/GmailPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MarkdownText } from './components/MarkdownText';
 import { useSpeech } from './hooks/useSpeech';
 import { useVoiceRecognition } from './hooks/useVoiceRecognition';
+
+const MapsPanel = lazy(() =>
+  import('./components/MapsPanel').then((m) => ({ default: m.MapsPanel }))
+);
+const MediaStudioPanel = lazy(() =>
+  import('./components/MediaStudioPanel').then((m) => ({ default: m.MediaStudioPanel }))
+);
+const GmailPanel = lazy(() =>
+  import('./components/GmailPanel').then((m) => ({ default: m.GmailPanel }))
+);
+
+function ModuleFallback({ label }: { label: string }) {
+  return (
+    <div className="bg-[#42d1f5]/5 border border-[#42d1f5]/20 rounded-lg p-10 flex items-center justify-center gap-2 text-xs text-[#42d1f5]/80">
+      <Loader2 size={15} className="animate-spin" />
+      <span>Cargando {label}...</span>
+    </div>
+  );
+}
 
 type ActiveTab = 'core' | 'maps' | 'image' | 'video' | 'gmail';
 
@@ -364,18 +388,63 @@ export default function App() {
       return;
     }
 
-    // Gemini Response
+    // Gemini Streaming Response
+    const streamTurnId = createTurnId();
+    let streamedStarted = false;
+
+    const finalizeStreamTurn = (turn: Omit<ChatTurn, 'id' | 'role'>) => {
+      if (streamedStarted) {
+        setHistory((prev) =>
+          prev.map((item) =>
+            item.id === streamTurnId
+              ? { id: streamTurnId, role: 'jarvis', ...turn }
+              : item
+          )
+        );
+      } else {
+        appendJarvisTurn(turn);
+      }
+    };
+
     try {
       setIsProcessing(true);
-      const result = await getGeminiResponse(trimmed, priorHistory, {
-        model: selectedModelRef.current,
-        systemInstruction: systemInstructionRef.current,
-        useSearch: useSearchRef.current,
-      });
+      const result = await streamGeminiResponse(
+        trimmed,
+        priorHistory,
+        {
+          model: selectedModelRef.current,
+          systemInstruction: systemInstructionRef.current,
+          useSearch: useSearchRef.current,
+        },
+        (chunkText) => {
+          if (!streamedStarted) {
+            streamedStarted = true;
+            setHistory((prev) => [
+              ...prev,
+              {
+                id: streamTurnId,
+                role: 'jarvis',
+                text: chunkText,
+                modelUsed: useSearchRef.current
+                  ? 'gemini-4-hydrogen'
+                  : selectedModelRef.current,
+              },
+            ]);
+          } else {
+            setHistory((prev) =>
+              prev.map((item) =>
+                item.id === streamTurnId
+                  ? { ...item, text: item.text + chunkText }
+                  : item
+              )
+            );
+          }
+        }
+      );
 
       if (result.imageUrl) {
         setSharedImageUrl(result.imageUrl);
-        appendJarvisTurn({
+        finalizeStreamTurn({
           text: result.text || 'Imagen generada, Señor.',
           imageUrl: result.imageUrl,
           sources: result.sources,
@@ -385,7 +454,7 @@ export default function App() {
         void speak(result.text || 'Imagen generada, Señor.');
       } else if (result.videoInteractionId) {
         const interactionId = result.videoInteractionId;
-        appendJarvisTurn({
+        finalizeStreamTurn({
           text: result.text,
           videoUrl: result.videoUrl,
           videoInteractionId: result.videoUrl ? undefined : interactionId,
@@ -454,11 +523,17 @@ export default function App() {
         setGmailInitialQuery(gmailQuery);
         setGmailSearchTrigger((n) => n + 1);
 
+        const [{ getAccessToken, clearAccessToken }, { searchGmailMessages, GmailAuthError }] =
+          await Promise.all([
+            import('./services/googleAuth'),
+            import('./services/gmailService'),
+          ]);
+
         const token = await getAccessToken();
         if (!token) {
           const authMsg =
             'Señor, aún no ha iniciado sesión en Gmail. Entre en la pestaña Correo para conectar su cuenta y buscar sus mensajes.';
-          appendJarvisTurn({
+          finalizeStreamTurn({
             text: authMsg,
             modelUsed: result.modelUsed,
             navigateTab: { label: 'Ir a Correo (Gmail)', tab: 'gmail' },
@@ -471,7 +546,7 @@ export default function App() {
               const noneMsg = gmailQuery
                 ? `No encontré correos relacionados con "${gmailQuery}", Señor.`
                 : 'No encontré correos recientes en su bandeja, Señor.';
-              appendJarvisTurn({
+              finalizeStreamTurn({
                 text: noneMsg,
                 navigateTab: { label: 'Abrir Correo', tab: 'gmail' },
               });
@@ -486,7 +561,7 @@ export default function App() {
               const finalSummary =
                 summaryRes.text ||
                 `Último correo encontrado: ${latest.subject} (de ${latest.from}).`;
-              appendJarvisTurn({
+              finalizeStreamTurn({
                 text: finalSummary,
                 modelUsed: summaryRes.modelUsed,
                 navigateTab: { label: 'Ver en Correo', tab: 'gmail' },
@@ -501,7 +576,7 @@ export default function App() {
               gmailErr instanceof Error
                 ? gmailErr.message
                 : 'No pude consultar su correo, Señor.';
-            appendJarvisTurn({
+            finalizeStreamTurn({
               text: errMsg,
               navigateTab: { label: 'Conectar Correo', tab: 'gmail' },
             });
@@ -514,21 +589,21 @@ export default function App() {
           setMapInitialQuery(mapQ);
           setMapSearchTrigger((n) => n + 1);
         }
-        appendJarvisTurn({
+        finalizeStreamTurn({
           text: result.text,
           modelUsed: result.modelUsed,
           navigateTab: { label: 'Abrir Mapa Táctico', tab: 'maps' },
         });
         void speak(result.text);
       } else if (result.text) {
-        appendJarvisTurn({
+        finalizeStreamTurn({
           text: result.text,
           sources: result.sources,
           modelUsed: result.modelUsed,
         });
         void speak(result.text);
       } else {
-        appendJarvisTurn({
+        finalizeStreamTurn({
           text: 'Señor, no he recibido respuesta del núcleo de procesamiento.',
         });
       }
@@ -557,7 +632,7 @@ export default function App() {
         }
       }
 
-      appendJarvisTurn({ text: errorMsg });
+      finalizeStreamTurn({ text: errorMsg });
       void speak(errorMsg);
     } finally {
       setIsProcessing(false);
@@ -1074,14 +1149,16 @@ export default function App() {
           </div>
         </section>
 
-        {/* Persistent lazily-mounted panels so state, maps & video renders are preserved across tabs */}
+        {/* Persistent lazily-mounted & code-split panels */}
         {visitedTabs.has('gmail') && (
           <section className={activeTab === 'gmail' ? '' : 'hidden'}>
             <ErrorBoundary fallbackTitle="Error en el módulo Gmail">
-              <GmailPanel
-                initialQuery={gmailInitialQuery}
-                searchTrigger={gmailSearchTrigger}
-              />
+              <Suspense fallback={<ModuleFallback label="módulo Gmail" />}>
+                <GmailPanel
+                  initialQuery={gmailInitialQuery}
+                  searchTrigger={gmailSearchTrigger}
+                />
+              </Suspense>
             </ErrorBoundary>
           </section>
         )}
@@ -1089,11 +1166,13 @@ export default function App() {
         {visitedTabs.has('maps') && (
           <section className={activeTab === 'maps' ? '' : 'hidden'}>
             <ErrorBoundary fallbackTitle="Error en el Mapa Táctico">
-              <MapsPanel
-                apiKey={mapsApiKey}
-                initialQuery={mapInitialQuery}
-                searchTrigger={mapSearchTrigger}
-              />
+              <Suspense fallback={<ModuleFallback label="Mapa Táctico" />}>
+                <MapsPanel
+                  apiKey={mapsApiKey}
+                  initialQuery={mapInitialQuery}
+                  searchTrigger={mapSearchTrigger}
+                />
+              </Suspense>
             </ErrorBoundary>
           </section>
         )}
@@ -1101,11 +1180,13 @@ export default function App() {
         {mediaStudioMounted && (
           <section className={isMediaTabActive ? '' : 'hidden'}>
             <ErrorBoundary fallbackTitle="Error en el Estudio Multimedia">
-              <MediaStudioPanel
-                initialTab={lastMediaTab}
-                sharedImageUrl={sharedImageUrl}
-                onImageGenerated={setSharedImageUrl}
-              />
+              <Suspense fallback={<ModuleFallback label="Estudio Multimedia" />}>
+                <MediaStudioPanel
+                  initialTab={lastMediaTab}
+                  sharedImageUrl={sharedImageUrl}
+                  onImageGenerated={setSharedImageUrl}
+                />
+              </Suspense>
             </ErrorBoundary>
           </section>
         )}

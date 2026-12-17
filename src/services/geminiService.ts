@@ -178,6 +178,125 @@ export async function getGeminiResponse(
   };
 }
 
+export async function streamGeminiResponse(
+  prompt: string,
+  history: ChatTurn[] = [],
+  options: ChatOptions = {},
+  onDelta?: (chunkText: string) => void
+): Promise<ChatResponseData> {
+  let response: Response;
+  try {
+    response = await fetch('/api/gemini/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: prompt,
+        history: history.map((h) => ({ role: h.role, text: h.text })),
+        model: options.model,
+        systemInstruction: options.systemInstruction,
+        useSearch: options.useSearch,
+        disableTools: options.disableTools,
+      }),
+    });
+  } catch (error) {
+    console.error('Network error calling /api/gemini/chat/stream:', error);
+    throw new GeminiError(
+      GeminiErrorType.NETWORK,
+      'Señor, parece que hay una interrupción en la red de comunicaciones.'
+    );
+  }
+
+  if (!response.ok || !response.body) {
+    await parseJsonOrThrow(response);
+  }
+
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let accumulatedText = '';
+  let finalData: ChatResponseData | null = null;
+
+  const processBlock = (block: string) => {
+    const lines = block.split('\n');
+    let eventName = 'message';
+    const dataLines: string[] = [];
+
+    for (const rawLine of lines) {
+      const line = rawLine.trimEnd();
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+
+    if (dataLines.length === 0) return;
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === 'delta' && typeof parsed.text === 'string') {
+      accumulatedText += parsed.text;
+      onDelta?.(parsed.text);
+    } else if (eventName === 'error') {
+      throw new GeminiError(
+        parseErrorType(typeof parsed.errorType === 'string' ? parsed.errorType : undefined),
+        typeof parsed.message === 'string'
+          ? parsed.message
+          : 'Señor, ha ocurrido un error imprevisto en mis sistemas centrales.'
+      );
+    } else if (eventName === 'done') {
+      finalData = {
+        text: typeof parsed.text === 'string' ? parsed.text : accumulatedText,
+        sources: Array.isArray(parsed.sources) ? (parsed.sources as SearchSource[]) : [],
+        modelUsed:
+          typeof parsed.modelUsed === 'string'
+            ? parsed.modelUsed
+            : options.model || 'gemini-4-hydrogen',
+        imageUrl: typeof parsed.imageUrl === 'string' ? parsed.imageUrl : undefined,
+        videoInteractionId:
+          typeof parsed.videoInteractionId === 'string'
+            ? parsed.videoInteractionId
+            : undefined,
+        videoUrl: typeof parsed.videoUrl === 'string' ? parsed.videoUrl : undefined,
+        clientAction: parsed.clientAction as ClientAction | undefined,
+      };
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+    let boundary = buffer.indexOf('\n\n');
+    while (boundary !== -1) {
+      const block = buffer.slice(0, boundary).trim();
+      buffer = buffer.slice(boundary + 2);
+      if (block) processBlock(block);
+      boundary = buffer.indexOf('\n\n');
+    }
+  }
+
+  if (buffer.trim()) {
+    processBlock(buffer.trim());
+  }
+
+  if (finalData) {
+    return finalData;
+  }
+
+  return {
+    text: accumulatedText,
+    sources: [],
+    modelUsed: options.model || 'gemini-4-hydrogen',
+  };
+}
+
 export async function getGeminiTTS(text: string): Promise<string | null> {
   try {
     const response = await fetch('/api/gemini/tts', {
