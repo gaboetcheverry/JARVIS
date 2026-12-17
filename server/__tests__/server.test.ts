@@ -1,6 +1,6 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import type { Request, Response } from "express";
+import express, { type Request, type Response } from "express";
 import { buildSystemInstruction, DEFAULT_JARVIS_INSTRUCTION, LIMITS } from "../config.ts";
 import {
   classifyGeminiError,
@@ -10,6 +10,7 @@ import {
   normalizeHistory,
 } from "../gemini.ts";
 import { createRateLimiter, requireApiAccess, securityHeaders } from "../middleware.ts";
+import { createGeminiRouter } from "../routes/gemini.ts";
 
 function createMockRes() {
   const headers: Record<string, string> = {};
@@ -210,5 +211,44 @@ describe("server/middleware", () => {
 
     requireApiAccess(mkReq("super-secret"), createMockRes().res, next);
     assert.equal(called, 2);
+  });
+});
+
+describe("server/routes/gemini SSE POST", () => {
+  const originalApiKey = process.env.GEMINI_API_KEY;
+
+  afterEach(() => {
+    if (originalApiKey === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = originalApiKey;
+    }
+  });
+
+  it("emits an SSE error event (not an empty stream) on POST /chat/stream when API key is missing", async () => {
+    delete process.env.GEMINI_API_KEY;
+    const app = express();
+    app.use("/api/gemini", createGeminiRouter());
+    const server = await new Promise<import("node:http").Server>((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr === "object");
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/gemini/chat/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Hola" }),
+      });
+
+      assert.equal(res.status, 200);
+      assert.ok(res.headers.get("content-type")?.includes("text/event-stream"));
+      const body = await res.text();
+      assert.ok(body.includes("event: error"), `Expected SSE error event, got: ${body}`);
+      assert.ok(body.includes("API_KEY"));
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

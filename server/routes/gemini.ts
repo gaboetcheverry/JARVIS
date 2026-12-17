@@ -318,8 +318,10 @@ export function createGeminiRouter() {
 
     const { ctx } = prepared;
     let clientClosed = false;
-    req.on("close", () => {
-      clientClosed = true;
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
     });
 
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -352,9 +354,12 @@ export function createGeminiRouter() {
           groundingResponse = chunk;
         }
 
-        if (chunk.text && !firstFunctionCall) {
-          fullText += chunk.text;
-          sendEvent("delta", { text: chunk.text });
+        if (!firstFunctionCall) {
+          const piece = chunk.text;
+          if (piece) {
+            fullText += piece;
+            sendEvent("delta", { text: piece });
+          }
         }
       }
 
