@@ -7,6 +7,7 @@ import {
   getAvailableModelsForProvider,
   resolveChatModel,
 } from "./server/config.ts";
+import { getLiveNvidiaModels } from "./server/nvidia.ts";
 import { requireApiAccess, securityHeaders } from "./server/middleware.ts";
 import { createGeminiRouter } from "./server/routes/gemini.ts";
 
@@ -35,18 +36,23 @@ async function startServer() {
     });
   });
 
-  // Public client configuration (provider, models & Maps JS API key)
-  app.get("/api/config", (_req: Request, res: Response) => {
+  // Public client configuration (provider, live models & Maps JS API key)
+  app.get("/api/config", async (_req: Request, res: Response) => {
     const chatProvider = getActiveChatProvider();
     const mapsApiKey =
       process.env.VITE_GOOGLE_MAPS_API_KEY ||
       process.env.GOOGLE_MAPS_API_KEY ||
       "";
+    const availableModels =
+      chatProvider === "nvidia"
+        ? await getLiveNvidiaModels()
+        : getAvailableModelsForProvider("gemini");
+
     res.json({
       mapsApiKey,
       chatProvider,
-      defaultModel: resolveChatModel(chatProvider, undefined),
-      availableModels: getAvailableModelsForProvider(chatProvider),
+      defaultModel: resolveChatModel(chatProvider, undefined, availableModels),
+      availableModels,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       nvidiaConfigured: Boolean(process.env.NVIDIA_API_KEY?.trim()),
     });

@@ -19,6 +19,7 @@ import {
   buildNvidiaMessages,
   buildNvidiaTools,
   classifyNvidiaHttpError,
+  curateNvidiaModels,
   parseNvidiaSseDataLine,
   stripThinkTags,
 } from "../nvidia.ts";
@@ -296,13 +297,24 @@ describe("server/nvidia provider & utilities", () => {
   it("auto-selects nvidia when NVIDIA_API_KEY is set and respects NVIDIA_MODEL override", () => {
     delete process.env.AI_PROVIDER;
     process.env.NVIDIA_API_KEY = "nvapi-test";
-    process.env.NVIDIA_MODEL = "meta/llama-3.1-405b-instruct";
+    process.env.NVIDIA_MODEL = "nvidia/nemotron-3-ultra-550b-a55b";
 
     assert.equal(getActiveChatProvider(), "nvidia");
-    assert.equal(resolveChatModel("nvidia", undefined), "meta/llama-3.1-405b-instruct");
+    assert.equal(resolveChatModel("nvidia", undefined), "nvidia/nemotron-3-ultra-550b-a55b");
     assert.equal(
-      resolveChatModel("nvidia", "qwen/qwen2.5-72b-instruct"),
-      "qwen/qwen2.5-72b-instruct"
+      resolveChatModel("nvidia", "nvidia/nemotron-3.5-lightning"),
+      "nvidia/nemotron-3.5-lightning"
+    );
+
+    const curated = curateNvidiaModels([
+      "nvidia/nv-embedqa-e5-v5",
+      "nvidia/nemotron-3-ultra-550b-a55b",
+      "nvidia/nemotron-3.5-lightning",
+      "black-forest-labs/flux.1-dev",
+    ]);
+    assert.deepEqual(
+      curated.map((m) => m.id),
+      ["nvidia/nemotron-3.5-lightning", "nvidia/nemotron-3-ultra-550b-a55b"]
     );
   });
 

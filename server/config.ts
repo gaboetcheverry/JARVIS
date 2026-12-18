@@ -23,10 +23,10 @@ export const GEMINI_MODEL_OPTIONS: ModelOption[] = [
 ];
 
 export const NVIDIA_MODEL_OPTIONS: ModelOption[] = [
-  { id: "meta/llama-3.3-70b-instruct", label: "Llama 3.3 70B", hint: "General y herramientas", provider: "nvidia" },
-  { id: "qwen/qwen2.5-72b-instruct", label: "Qwen 2.5 72B", hint: "Multilingüe y análisis", provider: "nvidia" },
-  { id: "nvidia/llama-3.1-nemotron-70b-instruct", label: "Nemotron 70B", hint: "Alta precisión NVIDIA", provider: "nvidia" },
-  { id: "deepseek-ai/deepseek-r1", label: "DeepSeek R1", hint: "Razonamiento profundo", provider: "nvidia" },
+  { id: "nvidia/nemotron-3-ultra-550b-a55b", label: "Nemotron 3 Ultra", hint: "Máxima inteligencia", provider: "nvidia" },
+  { id: "nvidia/nemotron-3.5-lightning", label: "Nemotron 3.5 Lightning", hint: "Ultra rápido (agentes)", provider: "nvidia" },
+  { id: "nvidia/nemotron-3.5-super-120b-a12b", label: "Nemotron 3.5 Super", hint: "Equilibrado y veloz", provider: "nvidia" },
+  { id: "nvidia/nemotron-3.5-bolt-e4b", label: "Nemotron 3.5 Bolt", hint: "Ligero y veloz", provider: "nvidia" },
 ];
 
 export const ALLOWED_CHAT_MODELS = new Set(GEMINI_MODEL_OPTIONS.map((m) => m.id));
@@ -64,8 +64,15 @@ export function getAvailableModelsForProvider(provider: ChatProvider): ModelOpti
   return NVIDIA_MODEL_OPTIONS;
 }
 
-export function resolveChatModel(provider: ChatProvider, requestedModel: unknown): string {
-  const options = getAvailableModelsForProvider(provider);
+export function resolveChatModel(
+  provider: ChatProvider,
+  requestedModel: unknown,
+  liveNvidiaModels?: ModelOption[]
+): string {
+  const options =
+    provider === "nvidia" && liveNvidiaModels && liveNvidiaModels.length > 0
+      ? liveNvidiaModels
+      : getAvailableModelsForProvider(provider);
   const allowed = new Set(options.map((m) => m.id));
 
   if (typeof requestedModel === "string" && allowed.has(requestedModel)) {
@@ -75,7 +82,7 @@ export function resolveChatModel(provider: ChatProvider, requestedModel: unknown
   if (provider === "nvidia") {
     const envModel = process.env.NVIDIA_MODEL?.trim();
     if (envModel) return envModel;
-    return "meta/llama-3.3-70b-instruct";
+    return options[0]?.id || "nvidia/nemotron-3-ultra-550b-a55b";
   }
 
   return "gemini-4-hydrogen";

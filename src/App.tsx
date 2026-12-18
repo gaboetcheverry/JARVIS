@@ -87,10 +87,10 @@ const STORAGE_KEYS = {
 } as const;
 
 const DEFAULT_MODEL_OPTIONS: ModelOption[] = [
-  { id: 'meta/llama-3.3-70b-instruct', label: 'Llama 3.3 70B', hint: 'General y herramientas', provider: 'nvidia' },
-  { id: 'qwen/qwen2.5-72b-instruct', label: 'Qwen 2.5 72B', hint: 'Multilingüe y análisis', provider: 'nvidia' },
-  { id: 'nvidia/llama-3.1-nemotron-70b-instruct', label: 'Nemotron 70B', hint: 'Alta precisión NVIDIA', provider: 'nvidia' },
-  { id: 'deepseek-ai/deepseek-r1', label: 'DeepSeek R1', hint: 'Razonamiento profundo', provider: 'nvidia' },
+  { id: 'nvidia/nemotron-3-ultra-550b-a55b', label: 'Nemotron 3 Ultra', hint: 'Máxima potencia (Ultra)', provider: 'nvidia' },
+  { id: 'nvidia/nemotron-3.5-lightning', label: 'Nemotron 3.5 Lightning', hint: 'Ultra rápido (Lightning)', provider: 'nvidia' },
+  { id: 'nvidia/nemotron-3.5-super-120b-a12b', label: 'Nemotron 3.5 Super', hint: 'Equilibrado (Super)', provider: 'nvidia' },
+  { id: 'nvidia/nemotron-3.5-bolt-e4b', label: 'Nemotron 3.5 Bolt', hint: 'Ligero y veloz (Bolt)', provider: 'nvidia' },
 ];
 
 const ROLE_PRESETS: Array<{ id: string; label: string; instruction: string }> = [

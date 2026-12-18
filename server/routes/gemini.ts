@@ -19,7 +19,12 @@ import {
   withRetry,
   type ClassifiedError,
 } from "../gemini.ts";
-import { NvidiaApiError, sendNvidiaChat, streamNvidiaChat } from "../nvidia.ts";
+import {
+  NvidiaApiError,
+  getLiveNvidiaModels,
+  sendNvidiaChat,
+  streamNvidiaChat,
+} from "../nvidia.ts";
 import { createRateLimiter } from "../middleware.ts";
 
 const INTERACTION_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
@@ -35,9 +40,10 @@ interface PreparedChatContext {
   systemInstruction: string;
 }
 
-function prepareChatContext(body: unknown):
+async function prepareChatContext(body: unknown): Promise<
   | { ok: true; ctx: PreparedChatContext }
-  | { ok: false; status: number; error: { errorType: string; message: string } } {
+  | { ok: false; status: number; error: { errorType: string; message: string } }
+> {
   const { message, history, model, systemInstruction, useSearch, disableTools } =
     (body || {}) as {
       message?: unknown;
@@ -71,9 +77,11 @@ function prepareChatContext(body: unknown):
   }
 
   const provider = getActiveChatProvider();
+  const liveNvidiaModels =
+    provider === "nvidia" ? await getLiveNvidiaModels() : undefined;
   const enableSearch = provider === "gemini" && Boolean(useSearch);
   const allowTools = !Boolean(disableTools);
-  const selectedModel = resolveChatModel(provider, model);
+  const selectedModel = resolveChatModel(provider, model, liveNvidiaModels);
   const effectiveModel =
     provider === "gemini" && enableSearch ? "gemini-4-hydrogen" : selectedModel;
 
@@ -276,7 +284,7 @@ export function createGeminiRouter() {
 
   // Multi-turn chat (JSON response — supports NVIDIA NIM & Gemini)
   router.post("/chat", chatLimiter, smallJson, async (req: Request, res: Response) => {
-    const prepared = prepareChatContext(req.body);
+    const prepared = await prepareChatContext(req.body);
     if (!prepared.ok) {
       res.status(prepared.status).json(prepared.error);
       return;
@@ -341,7 +349,7 @@ export function createGeminiRouter() {
 
   // Multi-turn chat with Server-Sent Events (SSE) streaming (NVIDIA NIM & Gemini)
   router.post("/chat/stream", chatLimiter, smallJson, async (req: Request, res: Response) => {
-    const prepared = prepareChatContext(req.body);
+    const prepared = await prepareChatContext(req.body);
     if (!prepared.ok) {
       res.status(prepared.status).json(prepared.error);
       return;

@@ -1,8 +1,112 @@
 import type { Content, FunctionCall } from "@google/genai";
-import { JARVIS_TOOLS } from "./config.ts";
+import {
+  JARVIS_TOOLS,
+  NVIDIA_MODEL_OPTIONS,
+  type ModelOption,
+} from "./config.ts";
 import type { ClassifiedError } from "./gemini.ts";
 
 const DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
+const MODEL_CACHE_TTL_MS = 10 * 60_000;
+const NON_CHAT_MODEL_RE =
+  /embed|rerank|guard|shield|reward|safety|parse|ocr|clip|whisper|parakeet|canary|riva|flux|stable-diffusion|sdxl|cosmos|video|audio|tts|asr|translate|bge-|nvclip|deplot|paligemma|grounding|yolox|streampetr/i;
+
+let cachedNvidiaModels: { expiresAt: number; models: ModelOption[] } | null = null;
+
+function scoreNvidiaModel(id: string): number {
+  const lower = id.toLowerCase();
+  if (lower.includes("nemotron") && lower.includes("lightning")) return 100;
+  if (lower.includes("nemotron") && lower.includes("ultra")) return 98;
+  if (lower.includes("nemotron") && lower.includes("bolt")) return 95;
+  if (lower.includes("nemotron") && lower.includes("super")) return 92;
+  if (lower.includes("nemotron") && lower.includes("nano")) return 90;
+  if (lower.includes("nemotron")) return 85;
+  if (lower.includes("flash") || lower.includes("fast") || lower.includes("mini")) return 72;
+  if (lower.includes("llama-4") || lower.includes("llama-3.3")) return 70;
+  if (lower.includes("qwen3") || lower.includes("qwen2.5")) return 68;
+  if (lower.includes("deepseek")) return 65;
+  if (lower.includes("mistral") || lower.includes("gemma")) return 60;
+  return 20;
+}
+
+function formatNvidiaModelOption(id: string): ModelOption {
+  const lower = id.toLowerCase();
+  const shortName = id.split("/").pop() || id;
+  let hint = "NVIDIA NIM";
+  if (lower.includes("lightning")) hint = "Ultra rápido (Lightning)";
+  else if (lower.includes("bolt")) hint = "Ligero y veloz (Bolt)";
+  else if (lower.includes("ultra")) hint = "Máxima potencia (Ultra)";
+  else if (lower.includes("super")) hint = "Equilibrado (Super)";
+  else if (lower.includes("nano")) hint = "Rápido y eficiente (Nano)";
+  else if (lower.includes("r1") || lower.includes("reason")) hint = "Razonamiento";
+
+  return { id, label: shortName, hint, provider: "nvidia" };
+}
+
+export function curateNvidiaModels(rawIds: string[]): ModelOption[] {
+  const unique = [...new Set(rawIds.filter((id) => Boolean(id) && !NON_CHAT_MODEL_RE.test(id)))];
+  const sorted = unique.sort((a, b) => {
+    const diff = scoreNvidiaModel(b) - scoreNvidiaModel(a);
+    return diff !== 0 ? diff : a.localeCompare(b);
+  });
+
+  const curated = sorted.slice(0, 12).map(formatNvidiaModelOption);
+  const envModel = process.env.NVIDIA_MODEL?.trim();
+  if (envModel && !curated.some((m) => m.id === envModel)) {
+    curated.unshift({
+      id: envModel,
+      label: envModel.split("/").pop() || envModel,
+      hint: "Personalizado (.env)",
+      provider: "nvidia",
+    });
+  }
+  return curated;
+}
+
+export async function getLiveNvidiaModels(forceRefresh = false): Promise<ModelOption[]> {
+  if (!forceRefresh && cachedNvidiaModels && cachedNvidiaModels.expiresAt > Date.now()) {
+    return cachedNvidiaModels.models;
+  }
+
+  const apiKey = process.env.NVIDIA_API_KEY?.trim();
+  if (!apiKey) {
+    return NVIDIA_MODEL_OPTIONS;
+  }
+
+  const baseUrl = (process.env.NVIDIA_BASE_URL?.trim() || DEFAULT_NVIDIA_BASE_URL).replace(
+    /\/+$/,
+    ""
+  );
+
+  try {
+    const res = await fetch(`${baseUrl}/models`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!res.ok) {
+      return NVIDIA_MODEL_OPTIONS;
+    }
+
+    const payload = (await res.json()) as { data?: Array<{ id?: string }> };
+    const ids = (payload.data || [])
+      .map((m) => (typeof m.id === "string" ? m.id.trim() : ""))
+      .filter(Boolean);
+
+    const curated = curateNvidiaModels(ids);
+    if (curated.length > 0) {
+      cachedNvidiaModels = {
+        expiresAt: Date.now() + MODEL_CACHE_TTL_MS,
+        models: curated,
+      };
+      return curated;
+    }
+  } catch (err) {
+    console.warn("Could not fetch live NVIDIA NIM model catalog; using defaults:", err);
+  }
+
+  return NVIDIA_MODEL_OPTIONS;
+}
 
 export interface OpenAiMessage {
   role: "system" | "user" | "assistant";
@@ -177,11 +281,11 @@ export function classifyNvidiaHttpError(
       "Señor, se ha alcanzado el límite de peticiones de NVIDIA NIM. Intente nuevamente en unos momentos."
     );
   }
-  if (status === 404 || lower.includes("not found")) {
+  if (status === 404 || status === 410 || lower.includes("not found") || lower.includes("end of life")) {
     return new NvidiaApiError(
       400,
       "UNKNOWN",
-      `Señor, el modelo "${model}" no está disponible en NVIDIA NIM. Seleccione otro modelo o ajuste NVIDIA_MODEL en .env.`
+      `Señor, el modelo "${model}" ya no está disponible en NVIDIA NIM${detail ? ` (${detail})` : ""}. Seleccione otro modelo en el selector.`
     );
   }
   if (status >= 500) {
