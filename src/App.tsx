@@ -216,6 +216,7 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
 
   const [chatProvider, setChatProvider] = useState<ChatProvider>('nvidia');
+  const [geminiConfigured, setGeminiConfigured] = useState(false);
   const [modelOptions, setModelOptions] = useState<ModelOption[]>(DEFAULT_MODEL_OPTIONS);
 
   // Chat configuration & multi-turn thread state
@@ -344,6 +345,7 @@ export default function App() {
         setMapsApiKey((prev) => prev || cfg.mapsApiKey);
       }
       setChatProvider(cfg.chatProvider);
+      setGeminiConfigured(Boolean(cfg.geminiConfigured));
       if (Array.isArray(cfg.availableModels) && cfg.availableModels.length > 0) {
         setModelOptions(cfg.availableModels);
         setSelectedModel((prev) =>
@@ -1206,7 +1208,7 @@ export default function App() {
                   initialTab={lastMediaTab}
                   sharedImageUrl={sharedImageUrl}
                   onImageGenerated={setSharedImageUrl}
-                  imageProvider={chatProvider}
+                  imageProvider={geminiConfigured ? 'gemini' : 'nvidia'}
                 />
               </Suspense>
             </ErrorBoundary>

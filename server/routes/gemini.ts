@@ -141,7 +141,7 @@ async function executeToolCall(
 
     const useNvidiaImage =
       Boolean(process.env.NVIDIA_API_KEY?.trim()) &&
-      (getActiveChatProvider() === "nvidia" || !process.env.GEMINI_API_KEY?.trim());
+      !process.env.GEMINI_API_KEY?.trim();
 
     try {
       if (useNvidiaImage) {
@@ -604,8 +604,7 @@ export function createGeminiRouter() {
       }
 
       const isEditing = typeof imageBase64 === "string" && imageBase64.trim().length > 0;
-      const preferNvidia =
-        hasNvidia && !isEditing && !Boolean(useSearch) && (getActiveChatProvider() === "nvidia" || !hasGemini);
+      const preferNvidia = hasNvidia && !hasGemini && !isEditing && !Boolean(useSearch);
 
       if (isEditing && !hasGemini) {
         res.status(400).json({
