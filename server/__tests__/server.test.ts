@@ -20,6 +20,8 @@ import {
   buildNvidiaTools,
   classifyNvidiaHttpError,
   curateNvidiaModels,
+  detectImageMimeFromBase64,
+  extractNvidiaImageBase64,
   parseNvidiaSseDataLine,
   stripThinkTags,
 } from "../nvidia.ts";
@@ -334,11 +336,22 @@ describe("server/nvidia provider & utilities", () => {
       { role: "user", content: "Abre el mapa" },
     ]);
 
-    const nvidiaOnlyTools = buildNvidiaTools(false).map((t) => t.function.name);
-    assert.deepEqual(nvidiaOnlyTools, ["search_gmail", "open_map"]);
+    const nvidiaWithImageTools = buildNvidiaTools(true, false).map((t) => t.function.name);
+    assert.deepEqual(nvidiaWithImageTools, ["generate_image", "search_gmail", "open_map"]);
 
-    const allTools = buildNvidiaTools(true).map((t) => t.function.name);
+    const allTools = buildNvidiaTools(true, true).map((t) => t.function.name);
     assert.equal(allTools.length, 4);
+
+    assert.equal(detectImageMimeFromBase64("/9j/4AAQ"), "image/jpeg");
+    assert.equal(detectImageMimeFromBase64("iVBORw0K"), "image/png");
+    assert.deepEqual(
+      extractNvidiaImageBase64({ artifacts: [{ base64: "/9j/abc", finishReason: "SUCCESS" }] }),
+      { base64: "/9j/abc" }
+    );
+    assert.deepEqual(
+      extractNvidiaImageBase64({ artifacts: [{ finishReason: "CONTENT_FILTERED" }] }),
+      { base64: null, filtered: true }
+    );
   });
 
   it("parses NVIDIA SSE delta chunks, tool call deltas, [DONE] and strips <think> tags", () => {

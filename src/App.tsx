@@ -1206,6 +1206,7 @@ export default function App() {
                   initialTab={lastMediaTab}
                   sharedImageUrl={sharedImageUrl}
                   onImageGenerated={setSharedImageUrl}
+                  imageProvider={chatProvider}
                 />
               </Suspense>
             </ErrorBoundary>

@@ -132,7 +132,8 @@ export interface NvidiaChatParams {
   history: Content[];
   message: string;
   allowTools: boolean;
-  includeGeminiMediaTools: boolean;
+  includeImageTool: boolean;
+  includeVideoTool: boolean;
   signal?: AbortSignal;
 }
 
@@ -191,10 +192,13 @@ export function buildNvidiaMessages(
   return messages;
 }
 
-export function buildNvidiaTools(includeGeminiMediaTools: boolean): OpenAiTool[] {
-  const allowedNames = includeGeminiMediaTools
-    ? new Set(["generate_image", "generate_video", "search_gmail", "open_map"])
-    : new Set(["search_gmail", "open_map"]);
+export function buildNvidiaTools(
+  includeImageTool: boolean,
+  includeVideoTool: boolean
+): OpenAiTool[] {
+  const allowedNames = new Set(["search_gmail", "open_map"]);
+  if (includeImageTool) allowedNames.add("generate_image");
+  if (includeVideoTool) allowedNames.add("generate_video");
 
   return JARVIS_TOOLS.filter((t) => t.name && allowedNames.has(t.name)).map((tool) => {
     const rawProps = (tool.parameters?.properties || {}) as Record<
@@ -366,7 +370,9 @@ async function fetchNvidiaCompletions(
 export async function sendNvidiaChat(params: NvidiaChatParams): Promise<NvidiaChatResult> {
   const { apiKey, baseUrl } = getNvidiaConfig();
   const useTools = params.allowTools && modelSupportsTools(params.model);
-  const tools = useTools ? buildNvidiaTools(params.includeGeminiMediaTools) : [];
+  const tools = useTools
+    ? buildNvidiaTools(params.includeImageTool, params.includeVideoTool)
+    : [];
 
   const body: Record<string, unknown> = {
     model: params.model,
@@ -461,7 +467,9 @@ export async function streamNvidiaChat(
 ): Promise<NvidiaChatResult> {
   const { apiKey, baseUrl } = getNvidiaConfig();
   const useTools = params.allowTools && modelSupportsTools(params.model);
-  const tools = useTools ? buildNvidiaTools(params.includeGeminiMediaTools) : [];
+  const tools = useTools
+    ? buildNvidiaTools(params.includeImageTool, params.includeVideoTool)
+    : [];
 
   const body: Record<string, unknown> = {
     model: params.model,
@@ -558,4 +566,163 @@ export async function streamNvidiaChat(
     }));
 
   return { text: fullText.trim(), functionCalls };
+}
+
+const NVIDIA_GENAI_BASE_URL = "https://ai.api.nvidia.com/v1/genai";
+const DEFAULT_NVIDIA_IMAGE_MODELS = [
+  "black-forest-labs/flux.1-schnell",
+  "black-forest-labs/flux.1-dev",
+  "stabilityai/stable-diffusion-3-medium",
+];
+
+const ASPECT_TO_DIMENSIONS: Record<string, { width: number; height: number }> = {
+  "1:1": { width: 1024, height: 1024 },
+  "16:9": { width: 1344, height: 768 },
+  "9:16": { width: 768, height: 1344 },
+  "4:3": { width: 1152, height: 896 },
+  "3:4": { width: 896, height: 1152 },
+};
+
+export function detectImageMimeFromBase64(b64: string): string {
+  if (b64.startsWith("iVBOR")) return "image/png";
+  if (b64.startsWith("UklGR")) return "image/webp";
+  return "image/jpeg";
+}
+
+export function extractNvidiaImageBase64(payload: unknown): {
+  base64: string | null;
+  filtered?: boolean;
+} {
+  if (!payload || typeof payload !== "object") return { base64: null };
+  const obj = payload as {
+    image?: unknown;
+    artifacts?: Array<{ base64?: unknown; finishReason?: unknown }>;
+  };
+
+  if (Array.isArray(obj.artifacts) && obj.artifacts.length > 0) {
+    const first = obj.artifacts[0];
+    if (first?.finishReason === "CONTENT_FILTERED") {
+      return { base64: null, filtered: true };
+    }
+    if (typeof first?.base64 === "string" && first.base64.trim()) {
+      return { base64: first.base64.trim() };
+    }
+  }
+
+  if (typeof obj.image === "string" && obj.image.trim()) {
+    return { base64: obj.image.trim() };
+  }
+
+  return { base64: null };
+}
+
+export async function generateNvidiaImage(params: {
+  prompt: string;
+  aspectRatio?: string;
+}): Promise<{ imageUrl: string; text: string; sources: []; modelUsed: string }> {
+  const { apiKey } = getNvidiaConfig();
+  const dims =
+    (params.aspectRatio && ASPECT_TO_DIMENSIONS[params.aspectRatio]) ||
+    ASPECT_TO_DIMENSIONS["1:1"];
+
+  const customModel = process.env.NVIDIA_IMAGE_MODEL?.trim();
+  const candidates = customModel
+    ? [customModel, ...DEFAULT_NVIDIA_IMAGE_MODELS.filter((m) => m !== customModel)]
+    : DEFAULT_NVIDIA_IMAGE_MODELS;
+
+  let lastError: NvidiaApiError | null = null;
+
+  for (const model of candidates) {
+    const isSd3 = model.includes("stable-diffusion");
+    const isSchnell = model.includes("schnell");
+
+    const body: Record<string, unknown> = isSd3
+      ? {
+          prompt: params.prompt.trim(),
+          aspect_ratio:
+            params.aspectRatio && params.aspectRatio in ASPECT_TO_DIMENSIONS
+              ? params.aspectRatio
+              : "1:1",
+          cfg_scale: 5,
+          steps: 30,
+          seed: 0,
+        }
+      : {
+          prompt: params.prompt.trim(),
+          width: dims.width,
+          height: dims.height,
+          steps: isSchnell ? 4 : 30,
+          seed: 0,
+          ...(isSchnell ? {} : { cfg_scale: 3.5, mode: "base" }),
+        };
+
+    let res: globalThis.Response;
+    try {
+      res = await fetch(`${NVIDIA_GENAI_BASE_URL}/${model}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      console.error(`NVIDIA Image network error (${model}):`, err);
+      throw new NvidiaApiError(
+        502,
+        "NETWORK",
+        "Señor, no se pudo conectar con el servicio de generación de imágenes de NVIDIA."
+      );
+    }
+
+    if (res.status === 404 || res.status === 410) {
+      const errText = await res.text().catch(() => "");
+      console.warn(`NVIDIA Image model ${model} unavailable (${res.status}), trying fallback...`);
+      lastError = classifyNvidiaHttpError(res.status, errText, model);
+      continue;
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      console.error(`NVIDIA Image HTTP Error (${model}):`, res.status, errText.slice(0, 500));
+      throw classifyNvidiaHttpError(res.status, errText, model);
+    }
+
+    const data = (await res.json()) as unknown;
+    const { base64, filtered } = extractNvidiaImageBase64(data);
+
+    if (filtered) {
+      throw new NvidiaApiError(
+        400,
+        "SAFETY",
+        "Señor, los protocolos de seguridad filtraron la imagen solicitada."
+      );
+    }
+
+    if (!base64) {
+      throw new NvidiaApiError(
+        502,
+        "UNKNOWN",
+        "Señor, NVIDIA no devolvió ninguna imagen en la respuesta."
+      );
+    }
+
+    const mime = detectImageMimeFromBase64(base64);
+    return {
+      imageUrl: `data:${mime};base64,${base64}`,
+      text: "",
+      sources: [],
+      modelUsed: model,
+    };
+  }
+
+  throw (
+    lastError ||
+    new NvidiaApiError(
+      502,
+      "UNKNOWN",
+      "Señor, ningún modelo de imagen de NVIDIA NIM respondió correctamente."
+    )
+  );
 }

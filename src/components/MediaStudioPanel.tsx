@@ -61,10 +61,12 @@ export function MediaStudioPanel({
   initialTab = 'image',
   sharedImageUrl,
   onImageGenerated,
+  imageProvider = 'nvidia',
 }: {
   initialTab?: StudioTab;
   sharedImageUrl?: string | null;
   onImageGenerated?: (url: string) => void;
+  imageProvider?: 'nvidia' | 'gemini';
 }) {
   const [studioTab, setStudioTab] = useState<StudioTab>(initialTab);
 
@@ -284,17 +286,21 @@ export function MediaStudioPanel({
       {studioTab === 'image' ? (
         <div className="bg-[#42d1f5]/5 border border-[#42d1f5]/20 rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-widest opacity-70">
-            <span>Estudio Visual · gemini-nano-banana-2.1</span>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs normal-case tracking-normal text-[#42d1f5]">
-              <input
-                type="checkbox"
-                checked={imageUseSearch}
-                onChange={(e) => setImageUseSearch(e.target.checked)}
-                className="accent-[#42d1f5]"
-              />
-              <Globe size={12} />
-              <span>Búsqueda web e imágenes</span>
-            </label>
+            <span>
+              Estudio Visual · {imageProvider === 'nvidia' ? 'NVIDIA NIM (FLUX)' : 'gemini-nano-banana-2.1'}
+            </span>
+            {imageProvider === 'gemini' && (
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs normal-case tracking-normal text-[#42d1f5]">
+                <input
+                  type="checkbox"
+                  checked={imageUseSearch}
+                  onChange={(e) => setImageUseSearch(e.target.checked)}
+                  className="accent-[#42d1f5]"
+                />
+                <Globe size={12} />
+                <span>Búsqueda web e imágenes</span>
+              </label>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

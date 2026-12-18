@@ -21,6 +21,7 @@ import {
 } from "../gemini.ts";
 import {
   NvidiaApiError,
+  generateNvidiaImage,
   getLiveNvidiaModels,
   sendNvidiaChat,
   streamNvidiaChat,
@@ -138,7 +139,27 @@ async function executeToolCall(
     const aspectRatio =
       typeof args.aspectRatio === "string" ? args.aspectRatio : "1:1";
 
+    const useNvidiaImage =
+      Boolean(process.env.NVIDIA_API_KEY?.trim()) &&
+      (getActiveChatProvider() === "nvidia" || !process.env.GEMINI_API_KEY?.trim());
+
     try {
+      if (useNvidiaImage) {
+        const nvidiaImg = await generateNvidiaImage({
+          prompt: imgPrompt,
+          aspectRatio,
+        });
+        return {
+          ok: true,
+          payload: {
+            text: "Imagen generada con NVIDIA FLUX, Señor. Puede verla aquí abajo y en Estudio Imagen.",
+            imageUrl: nvidiaImg.imageUrl,
+            sources: [],
+            modelUsed: nvidiaImg.modelUsed,
+          },
+        };
+      }
+
       const imgResult = await generateImageInternal({
         prompt: imgPrompt,
         aspectRatio,
@@ -169,7 +190,10 @@ async function executeToolCall(
     } catch (imgErr) {
       return {
         ok: false,
-        error: classifyGeminiError(imgErr, "gemini-nano-banana-2.1"),
+        error: classifyProviderError(
+          imgErr,
+          useNvidiaImage ? "black-forest-labs/flux.1-schnell" : "gemini-nano-banana-2.1"
+        ),
       };
     }
   }
@@ -303,7 +327,10 @@ export function createGeminiRouter() {
           history: ctx.formattedHistory,
           message: ctx.trimmedMessage,
           allowTools: ctx.allowTools,
-          includeGeminiMediaTools: Boolean(process.env.GEMINI_API_KEY?.trim()),
+          includeImageTool: Boolean(
+            process.env.NVIDIA_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()
+          ),
+          includeVideoTool: Boolean(process.env.GEMINI_API_KEY?.trim()),
         });
         text = result.text;
         functionCalls = result.functionCalls;
@@ -389,7 +416,10 @@ export function createGeminiRouter() {
             history: ctx.formattedHistory,
             message: ctx.trimmedMessage,
             allowTools: ctx.allowTools,
-            includeGeminiMediaTools: Boolean(process.env.GEMINI_API_KEY?.trim()),
+            includeImageTool: Boolean(
+              process.env.NVIDIA_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()
+            ),
+            includeVideoTool: Boolean(process.env.GEMINI_API_KEY?.trim()),
             signal: abortController.signal,
           },
           (piece) => {
@@ -547,9 +577,12 @@ export function createGeminiRouter() {
     }
   });
 
-  // Create & Edit Images (requires GEMINI_API_KEY)
+  // Create & Edit Images (uses NVIDIA NIM FLUX when NVIDIA_API_KEY is active, or Gemini for editing/search)
   router.post("/image", mediaLimiter, mediaJson, async (req: Request, res: Response) => {
-    const modelName = "gemini-nano-banana-2.1";
+    const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+    const hasNvidia = Boolean(process.env.NVIDIA_API_KEY?.trim());
+    let modelName = hasNvidia && !hasGemini ? "black-forest-labs/flux.1-schnell" : "gemini-nano-banana-2.1";
+
     try {
       const { prompt, imageBase64, imageMimeType, aspectRatio, imageSize, useSearch } =
         req.body as {
@@ -567,6 +600,29 @@ export function createGeminiRouter() {
           message:
             "Señor, debe proporcionar una descripción para crear o editar la imagen.",
         });
+        return;
+      }
+
+      const isEditing = typeof imageBase64 === "string" && imageBase64.trim().length > 0;
+      const preferNvidia =
+        hasNvidia && !isEditing && !Boolean(useSearch) && (getActiveChatProvider() === "nvidia" || !hasGemini);
+
+      if (isEditing && !hasGemini) {
+        res.status(400).json({
+          errorType: "API_KEY",
+          message:
+            "Señor, la edición de imágenes subidas requiere GEMINI_API_KEY. Con NVIDIA NIM puede crear imágenes nuevas desde texto (quite la imagen base).",
+        });
+        return;
+      }
+
+      if (preferNvidia) {
+        modelName = process.env.NVIDIA_IMAGE_MODEL?.trim() || "black-forest-labs/flux.1-schnell";
+        const result = await generateNvidiaImage({
+          prompt,
+          aspectRatio: typeof aspectRatio === "string" ? aspectRatio : undefined,
+        });
+        res.json(result);
         return;
       }
 
@@ -591,8 +647,8 @@ export function createGeminiRouter() {
 
       res.json(result);
     } catch (error) {
-      console.error("Gemini Image API Error:", error);
-      const classified = classifyGeminiError(error, modelName);
+      console.error("Image API Error:", error);
+      const classified = classifyProviderError(error, modelName);
       res.status(classified.status).json({
         errorType: classified.errorType,
         message: classified.message,
