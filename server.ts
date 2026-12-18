@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   getActiveChatProvider,
+  getActiveImageProvider,
+  getActiveTtsProvider,
   getAvailableModelsForProvider,
   resolveChatModel,
 } from "./server/config.ts";
@@ -31,7 +33,10 @@ async function startServer() {
       timestamp: new Date().toISOString(),
       uptimeSeconds: Math.round(process.uptime()),
       chatProvider,
+      imageProvider: getActiveImageProvider(),
+      ttsProvider: getActiveTtsProvider(),
       nvidiaConfigured: Boolean(process.env.NVIDIA_API_KEY?.trim()),
+      openaiConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
     });
   });
@@ -46,14 +51,17 @@ async function startServer() {
     const availableModels =
       chatProvider === "nvidia"
         ? await getLiveNvidiaModels()
-        : getAvailableModelsForProvider("gemini");
+        : getAvailableModelsForProvider(chatProvider);
 
     res.json({
       mapsApiKey,
       chatProvider,
+      imageProvider: getActiveImageProvider(),
+      ttsProvider: getActiveTtsProvider(),
       defaultModel: resolveChatModel(chatProvider, undefined, availableModels),
       availableModels,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      openaiConfigured: Boolean(process.env.OPENAI_API_KEY?.trim()),
       nvidiaConfigured: Boolean(process.env.NVIDIA_API_KEY?.trim()),
     });
   });

@@ -5,6 +5,8 @@ import {
   buildSystemInstruction,
   DEFAULT_JARVIS_INSTRUCTION,
   getActiveChatProvider,
+  getActiveImageProvider,
+  getActiveTtsProvider,
   LIMITS,
   resolveChatModel,
 } from "../config.ts";
@@ -25,6 +27,10 @@ import {
   parseNvidiaSseDataLine,
   stripThinkTags,
 } from "../nvidia.ts";
+import {
+  classifyOpenAiHttpError,
+  mapAspectRatioToOpenAiSize,
+} from "../openai.ts";
 import { createRateLimiter, requireApiAccess, securityHeaders } from "../middleware.ts";
 import { createGeminiRouter } from "../routes/gemini.ts";
 
@@ -233,21 +239,29 @@ describe("server/middleware", () => {
 describe("server/routes/gemini SSE POST", () => {
   const originalGeminiKey = process.env.GEMINI_API_KEY;
   const originalNvidiaKey = process.env.NVIDIA_API_KEY;
+  const originalOpenAiKey = process.env.OPENAI_API_KEY;
   const originalProvider = process.env.AI_PROVIDER;
+  const originalTtsProvider = process.env.TTS_PROVIDER;
 
   afterEach(() => {
     if (originalGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = originalGeminiKey;
     if (originalNvidiaKey === undefined) delete process.env.NVIDIA_API_KEY;
     else process.env.NVIDIA_API_KEY = originalNvidiaKey;
+    if (originalOpenAiKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = originalOpenAiKey;
     if (originalProvider === undefined) delete process.env.AI_PROVIDER;
     else process.env.AI_PROVIDER = originalProvider;
+    if (originalTtsProvider === undefined) delete process.env.TTS_PROVIDER;
+    else process.env.TTS_PROVIDER = originalTtsProvider;
   });
 
   it("emits an SSE error event (not an empty stream) on POST /chat/stream when API key is missing", async () => {
     delete process.env.GEMINI_API_KEY;
     delete process.env.NVIDIA_API_KEY;
+    delete process.env.OPENAI_API_KEY;
     delete process.env.AI_PROVIDER;
+    delete process.env.TTS_PROVIDER;
     const app = express();
     app.use("/api/gemini", createGeminiRouter());
     const server = await new Promise<import("node:http").Server>((resolve) => {
@@ -370,5 +384,57 @@ describe("server/nvidia provider & utilities", () => {
     assert.equal(stripThinkTags("<think>razonamiento</think>\nA sus órdenes, Señor."), "A sus órdenes, Señor.");
     assert.equal(classifyNvidiaHttpError(401, "Unauthorized", "meta/llama-3.3-70b-instruct").errorType, "API_KEY");
     assert.equal(classifyNvidiaHttpError(429, "Rate limit", "meta/llama-3.3-70b-instruct").errorType, "QUOTA");
+  });
+});
+
+describe("server/openai provider & utilities", () => {
+  const saved = {
+    nvidia: process.env.NVIDIA_API_KEY,
+    openai: process.env.OPENAI_API_KEY,
+    gemini: process.env.GEMINI_API_KEY,
+    ai: process.env.AI_PROVIDER,
+    img: process.env.IMAGE_PROVIDER,
+    tts: process.env.TTS_PROVIDER,
+  };
+
+  afterEach(() => {
+    const restore = (key: string, val: string | undefined) => {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    };
+    restore("NVIDIA_API_KEY", saved.nvidia);
+    restore("OPENAI_API_KEY", saved.openai);
+    restore("GEMINI_API_KEY", saved.gemini);
+    restore("AI_PROVIDER", saved.ai);
+    restore("IMAGE_PROVIDER", saved.img);
+    restore("TTS_PROVIDER", saved.tts);
+  });
+
+  it("supports hybrid mode: NVIDIA for chat + OpenAI for images & TTS when Gemini is unset", () => {
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.AI_PROVIDER;
+    delete process.env.IMAGE_PROVIDER;
+    delete process.env.TTS_PROVIDER;
+    process.env.NVIDIA_API_KEY = "nvapi-test";
+    process.env.OPENAI_API_KEY = "sk-test";
+
+    assert.equal(getActiveChatProvider(), "nvidia");
+    assert.equal(getActiveImageProvider(), "openai");
+    assert.equal(getActiveTtsProvider(), "openai");
+
+    delete process.env.NVIDIA_API_KEY;
+    assert.equal(getActiveChatProvider(), "openai");
+    assert.equal(resolveChatModel("openai", undefined), "gpt-4.1-mini");
+  });
+
+  it("maps aspect ratios for gpt-image-1 and dall-e-3 and classifies OpenAI errors", () => {
+    assert.equal(mapAspectRatioToOpenAiSize("16:9", "gpt-image-1"), "1536x1024");
+    assert.equal(mapAspectRatioToOpenAiSize("16:9", "dall-e-3"), "1792x1024");
+    assert.equal(mapAspectRatioToOpenAiSize("9:16", "gpt-image-1"), "1024x1536");
+    assert.equal(mapAspectRatioToOpenAiSize("1:1", "gpt-image-1"), "1024x1024");
+
+    assert.equal(classifyOpenAiHttpError(401, "invalid_api_key", "gpt-image-1").errorType, "API_KEY");
+    assert.equal(classifyOpenAiHttpError(429, "insufficient_quota", "gpt-image-1").errorType, "QUOTA");
+    assert.equal(classifyOpenAiHttpError(400, "content_policy_violation", "gpt-image-1").errorType, "SAFETY");
   });
 });

@@ -61,12 +61,12 @@ export function MediaStudioPanel({
   initialTab = 'image',
   sharedImageUrl,
   onImageGenerated,
-  imageProvider = 'nvidia',
+  imageProvider = 'openai',
 }: {
   initialTab?: StudioTab;
   sharedImageUrl?: string | null;
   onImageGenerated?: (url: string) => void;
-  imageProvider?: 'nvidia' | 'gemini';
+  imageProvider?: 'nvidia' | 'openai' | 'gemini';
 }) {
   const [studioTab, setStudioTab] = useState<StudioTab>(initialTab);
 
@@ -287,7 +287,12 @@ export function MediaStudioPanel({
         <div className="bg-[#42d1f5]/5 border border-[#42d1f5]/20 rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-widest opacity-70">
             <span>
-              Estudio Visual · {imageProvider === 'nvidia' ? 'NVIDIA NIM (FLUX)' : 'gemini-nano-banana-2.1'}
+              Estudio Visual ·{' '}
+              {imageProvider === 'openai'
+                ? 'OpenAI (GPT Image / DALL·E 3)'
+                : imageProvider === 'nvidia'
+                ? 'NVIDIA NIM (FLUX)'
+                : 'gemini-nano-banana-2.1'}
             </span>
             {imageProvider === 'gemini' && (
               <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs normal-case tracking-normal text-[#42d1f5]">

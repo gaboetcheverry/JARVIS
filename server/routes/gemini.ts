@@ -5,6 +5,8 @@ import {
   LIMITS,
   buildSystemInstruction,
   getActiveChatProvider,
+  getActiveImageProvider,
+  getActiveTtsProvider,
   resolveChatModel,
   type ChatProvider,
 } from "../config.ts";
@@ -26,6 +28,13 @@ import {
   sendNvidiaChat,
   streamNvidiaChat,
 } from "../nvidia.ts";
+import {
+  OpenAiApiError,
+  generateOpenAiTTS,
+  generateOrEditOpenAiImage,
+  sendOpenAiChat,
+  streamOpenAiChat,
+} from "../openai.ts";
 import { createRateLimiter } from "../middleware.ts";
 
 const INTERACTION_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
@@ -110,7 +119,7 @@ async function prepareChatContext(body: unknown): Promise<
 }
 
 function classifyProviderError(error: unknown, modelName: string): ClassifiedError {
-  if (error instanceof NvidiaApiError) {
+  if (error instanceof NvidiaApiError || error instanceof OpenAiApiError) {
     return {
       status: error.status,
       errorType: error.errorType,
@@ -139,12 +148,26 @@ async function executeToolCall(
     const aspectRatio =
       typeof args.aspectRatio === "string" ? args.aspectRatio : "1:1";
 
-    const useNvidiaImage =
-      Boolean(process.env.NVIDIA_API_KEY?.trim()) &&
-      !process.env.GEMINI_API_KEY?.trim();
+    const imageProvider = getActiveImageProvider();
 
     try {
-      if (useNvidiaImage) {
+      if (imageProvider === "openai") {
+        const openAiImg = await generateOrEditOpenAiImage({
+          prompt: imgPrompt,
+          aspectRatio,
+        });
+        return {
+          ok: true,
+          payload: {
+            text: "Imagen generada con OpenAI, Señor. Puede verla aquí abajo y en Estudio Imagen.",
+            imageUrl: openAiImg.imageUrl,
+            sources: [],
+            modelUsed: openAiImg.modelUsed,
+          },
+        };
+      }
+
+      if (imageProvider === "nvidia") {
         const nvidiaImg = await generateNvidiaImage({
           prompt: imgPrompt,
           aspectRatio,
@@ -190,10 +213,7 @@ async function executeToolCall(
     } catch (imgErr) {
       return {
         ok: false,
-        error: classifyProviderError(
-          imgErr,
-          useNvidiaImage ? "black-forest-labs/flux.1-schnell" : "gemini-nano-banana-2.1"
-        ),
+        error: classifyProviderError(imgErr, imageProvider),
       };
     }
   }
@@ -320,6 +340,13 @@ export function createGeminiRouter() {
       let functionCalls: FunctionCall[] | undefined;
       let sources: Array<{ title: string; uri: string }> = [];
 
+      const hasImageBackend = Boolean(
+        process.env.GEMINI_API_KEY?.trim() ||
+          process.env.OPENAI_API_KEY?.trim() ||
+          process.env.NVIDIA_API_KEY?.trim()
+      );
+      const hasVideoBackend = Boolean(process.env.GEMINI_API_KEY?.trim());
+
       if (ctx.provider === "nvidia") {
         const result = await sendNvidiaChat({
           model: ctx.effectiveModel,
@@ -327,10 +354,20 @@ export function createGeminiRouter() {
           history: ctx.formattedHistory,
           message: ctx.trimmedMessage,
           allowTools: ctx.allowTools,
-          includeImageTool: Boolean(
-            process.env.NVIDIA_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()
-          ),
-          includeVideoTool: Boolean(process.env.GEMINI_API_KEY?.trim()),
+          includeImageTool: hasImageBackend,
+          includeVideoTool: hasVideoBackend,
+        });
+        text = result.text;
+        functionCalls = result.functionCalls;
+      } else if (ctx.provider === "openai") {
+        const result = await sendOpenAiChat({
+          model: ctx.effectiveModel,
+          systemInstruction: ctx.systemInstruction,
+          history: ctx.formattedHistory,
+          message: ctx.trimmedMessage,
+          allowTools: ctx.allowTools,
+          includeImageTool: hasImageBackend,
+          includeVideoTool: hasVideoBackend,
         });
         text = result.text;
         functionCalls = result.functionCalls;
@@ -408,6 +445,13 @@ export function createGeminiRouter() {
       let firstFunctionCall: FunctionCall | undefined;
       let sources: Array<{ title: string; uri: string }> = [];
 
+      const hasImageBackend = Boolean(
+        process.env.GEMINI_API_KEY?.trim() ||
+          process.env.OPENAI_API_KEY?.trim() ||
+          process.env.NVIDIA_API_KEY?.trim()
+      );
+      const hasVideoBackend = Boolean(process.env.GEMINI_API_KEY?.trim());
+
       if (ctx.provider === "nvidia") {
         const result = await streamNvidiaChat(
           {
@@ -416,10 +460,26 @@ export function createGeminiRouter() {
             history: ctx.formattedHistory,
             message: ctx.trimmedMessage,
             allowTools: ctx.allowTools,
-            includeImageTool: Boolean(
-              process.env.NVIDIA_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim()
-            ),
-            includeVideoTool: Boolean(process.env.GEMINI_API_KEY?.trim()),
+            includeImageTool: hasImageBackend,
+            includeVideoTool: hasVideoBackend,
+            signal: abortController.signal,
+          },
+          (piece) => {
+            sendEvent("delta", { text: piece });
+          }
+        );
+        fullText = result.text;
+        firstFunctionCall = result.functionCalls[0];
+      } else if (ctx.provider === "openai") {
+        const result = await streamOpenAiChat(
+          {
+            model: ctx.effectiveModel,
+            systemInstruction: ctx.systemInstruction,
+            history: ctx.formattedHistory,
+            message: ctx.trimmedMessage,
+            allowTools: ctx.allowTools,
+            includeImageTool: hasImageBackend,
+            includeVideoTool: hasVideoBackend,
             signal: abortController.signal,
           },
           (piece) => {
@@ -504,8 +564,9 @@ export function createGeminiRouter() {
     }
   });
 
-  // Text-to-Speech (uses Gemini TTS when GEMINI_API_KEY is configured; 204 triggers browser fallback)
+  // Text-to-Speech (Gemini TTS -> OpenAI TTS -> 204 browser speechSynthesis fallback)
   router.post("/tts", chatLimiter, smallJson, async (req: Request, res: Response) => {
+    const ttsProvider = getActiveTtsProvider();
     try {
       const { text } = req.body as { text?: unknown };
       if (typeof text !== "string" || !text.trim()) {
@@ -516,8 +577,16 @@ export function createGeminiRouter() {
         return;
       }
 
-      if (!process.env.GEMINI_API_KEY?.trim()) {
+      if (ttsProvider === "browser") {
         res.status(204).end();
+        return;
+      }
+
+      if (ttsProvider === "openai") {
+        const wavBuffer = await generateOpenAiTTS(text);
+        res.setHeader("Content-Type", "audio/wav");
+        res.setHeader("Cache-Control", "no-store");
+        res.send(wavBuffer);
         return;
       }
 
@@ -568,8 +637,8 @@ export function createGeminiRouter() {
       res.setHeader("Cache-Control", "no-store");
       res.send(wavBuffer);
     } catch (error) {
-      console.error("Gemini TTS API Error:", error);
-      const classified = classifyGeminiError(error, "gemini-3.8-flash-lite-tts");
+      console.error("TTS API Error:", error);
+      const classified = classifyProviderError(error, ttsProvider);
       res.status(classified.status).json({
         errorType: classified.errorType,
         message: classified.message,
@@ -577,11 +646,10 @@ export function createGeminiRouter() {
     }
   });
 
-  // Create & Edit Images (uses NVIDIA NIM FLUX when NVIDIA_API_KEY is active, or Gemini for editing/search)
+  // Create & Edit Images (supports Gemini, OpenAI gpt-image-1/dall-e-3, and NVIDIA FLUX)
   router.post("/image", mediaLimiter, mediaJson, async (req: Request, res: Response) => {
-    const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
-    const hasNvidia = Boolean(process.env.NVIDIA_API_KEY?.trim());
-    let modelName = hasNvidia && !hasGemini ? "black-forest-labs/flux.1-schnell" : "gemini-nano-banana-2.1";
+    const imageProvider = getActiveImageProvider();
+    let modelName: string = imageProvider;
 
     try {
       const { prompt, imageBase64, imageMimeType, aspectRatio, imageSize, useSearch } =
@@ -604,18 +672,28 @@ export function createGeminiRouter() {
       }
 
       const isEditing = typeof imageBase64 === "string" && imageBase64.trim().length > 0;
-      const preferNvidia = hasNvidia && !hasGemini && !isEditing && !Boolean(useSearch);
 
-      if (isEditing && !hasGemini) {
-        res.status(400).json({
-          errorType: "API_KEY",
-          message:
-            "Señor, la edición de imágenes subidas requiere GEMINI_API_KEY. Con NVIDIA NIM puede crear imágenes nuevas desde texto (quite la imagen base).",
+      if (imageProvider === "openai") {
+        modelName = process.env.OPENAI_IMAGE_MODEL?.trim() || "gpt-image-1";
+        const result = await generateOrEditOpenAiImage({
+          prompt,
+          imageBase64: typeof imageBase64 === "string" ? imageBase64 : undefined,
+          imageMimeType: typeof imageMimeType === "string" ? imageMimeType : undefined,
+          aspectRatio: typeof aspectRatio === "string" ? aspectRatio : undefined,
         });
+        res.json(result);
         return;
       }
 
-      if (preferNvidia) {
+      if (imageProvider === "nvidia") {
+        if (isEditing) {
+          res.status(400).json({
+            errorType: "API_KEY",
+            message:
+              "Señor, la edición de imágenes subidas requiere OPENAI_API_KEY o GEMINI_API_KEY en su archivo .env.",
+          });
+          return;
+        }
         modelName = process.env.NVIDIA_IMAGE_MODEL?.trim() || "black-forest-labs/flux.1-schnell";
         const result = await generateNvidiaImage({
           prompt,
@@ -625,6 +703,7 @@ export function createGeminiRouter() {
         return;
       }
 
+      modelName = "gemini-nano-banana-2.1";
       const result = await generateImageInternal({
         prompt,
         imageBase64: typeof imageBase64 === "string" ? imageBase64 : undefined,

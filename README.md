@@ -1,11 +1,12 @@
 # J.A.R.V.Y.S. · Asistente Multimodal IA
 
-Asistente web inteligente inspirado en Stark Industries, construido con **React 19**, **Express**, **Tailwind CSS v4**, **NVIDIA NIM** y **Google Gemini API**.
+Asistente web inteligente inspirado en Stark Industries, construido con **React 19**, **Express**, **Tailwind CSS v4**, **NVIDIA NIM**, **OpenAI** y **Google Gemini API**.
 
 ## Funcionalidades
 
-- **Núcleo & Chat Multimodal:** soporte para **NVIDIA NIM** (`Llama 3.3 70B`, `Qwen 2.5 72B`, `Nemotron 70B`, `DeepSeek R1` o cualquier modelo vía `NVIDIA_MODEL`) y **Google Gemini**, con streaming SSE, roles personalizables, persistencia local del historial y renderizado Markdown.
-- **Voz bidireccional:** reconocimiento de voz (Web Speech API) y síntesis de voz (Web Speech gratis en el navegador por defecto, o Gemini TTS si se configura `GEMINI_API_KEY`).
+- **Núcleo & Chat Multimodal (híbrido):** soporta **NVIDIA NIM** (autodescubrimiento de modelos vivos como Nemotron Lightning / Ultra), **OpenAI** (`gpt-4.1-mini`, `gpt-4.1`, `o4-mini`) y **Google Gemini**, con streaming SSE, roles personalizables, persistencia local y renderizado Markdown.
+- **Voz bidireccional:** reconocimiento de voz (Web Speech API) y síntesis de voz (Gemini Zephyr, OpenAI `gpt-4o-mini-tts` o fallback gratis del navegador).
+- **Estudio Imagen:** creación y edición de imágenes con **Gemini** o **OpenAI (`gpt-image-1` / `dall-e-3`)**, además de soporte para **NVIDIA NIM (FLUX)**.
 - **Módulo Gmail:** inicio de sesión con Google (Firebase Auth), búsqueda en bandeja y resúmenes generados por J.A.R.V.Y.S.
 - **Mapa Táctico:** Google Maps Platform con autocompletado de lugares, geolocalización y cálculo de rutas.
 - **Estudio Imagen y Video:** creación/edición de imágenes y generación/animación de video con polling asíncrono.
@@ -46,11 +47,11 @@ Asistente web inteligente inspirado en Stark Industries, construido con **React 
    cp .env.example .env
    ```
 
-3. Configura las variables en `.env`:
-   - `NVIDIA_API_KEY`: clave de NVIDIA NIM (`nvapi-...`). Al configurarla, el chat, streaming y herramientas (`open_map`, `search_gmail`) usan NVIDIA NIM automáticamente.
-   - `NVIDIA_MODEL`: opcional, sobrescribe el modelo predeterminado (`meta/llama-3.3-70b-instruct`).
-   - `AI_PROVIDER`: opcional (`nvidia` o `gemini`) si tienes ambas claves configuradas.
-   - `GEMINI_API_KEY`: opcional; habilita chat Gemini, Gemini TTS, Google Search Grounding y los estudios de Imagen/Video.
+3. Configura las variables en `.env` (puedes combinarlas):
+   - `NVIDIA_API_KEY`: chat ultrarrápido con modelos Nemotron Lightning/Ultra de NVIDIA NIM.
+   - `OPENAI_API_KEY`: creación/edición de imágenes (`gpt-image-1` / `dall-e-3`), voz neuronal (`gpt-4o-mini-tts`) y chat opcional (`AI_PROVIDER=openai`).
+   - `GEMINI_API_KEY`: creación/edición de imágenes, **Estudio Video**, voz Zephyr y Google Search Grounding.
+   - Overrides opcionales: `AI_PROVIDER`, `IMAGE_PROVIDER`, `TTS_PROVIDER`, `NVIDIA_MODEL`, `OPENAI_MODEL`, `OPENAI_IMAGE_MODEL`.
    - `VITE_GOOGLE_MAPS_API_KEY`: opcional, para el Mapa Táctico.
    - `PORT`: opcional (por defecto `3000`).
    - `JARVIS_API_SECRET`: opcional; si se define, protege `/api/gemini/*` exigiendo `x-api-key` o `Authorization: Bearer <secret>`.

@@ -48,6 +48,7 @@ import {
   type ChatModelId,
   type ChatProvider,
   type ChatTurn,
+  type ImageProvider,
   type ModelOption,
 } from './services/geminiService';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -216,7 +217,7 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString());
 
   const [chatProvider, setChatProvider] = useState<ChatProvider>('nvidia');
-  const [geminiConfigured, setGeminiConfigured] = useState(false);
+  const [imageProvider, setImageProvider] = useState<ImageProvider>('openai');
   const [modelOptions, setModelOptions] = useState<ModelOption[]>(DEFAULT_MODEL_OPTIONS);
 
   // Chat configuration & multi-turn thread state
@@ -345,7 +346,7 @@ export default function App() {
         setMapsApiKey((prev) => prev || cfg.mapsApiKey);
       }
       setChatProvider(cfg.chatProvider);
-      setGeminiConfigured(Boolean(cfg.geminiConfigured));
+      setImageProvider(cfg.imageProvider);
       if (Array.isArray(cfg.availableModels) && cfg.availableModels.length > 0) {
         setModelOptions(cfg.availableModels);
         setSelectedModel((prev) =>
@@ -737,7 +738,12 @@ export default function App() {
           </span>
           <span className="flex items-center gap-1.5">
             <Zap size={13} />
-            MOTOR: {chatProvider === 'nvidia' ? 'NVIDIA NIM' : 'GEMINI'}
+            MOTOR:{' '}
+            {chatProvider === 'nvidia'
+              ? 'NVIDIA NIM'
+              : chatProvider === 'openai'
+              ? 'OPENAI'
+              : 'GEMINI'}
           </span>
         </div>
 
@@ -1208,7 +1214,7 @@ export default function App() {
                   initialTab={lastMediaTab}
                   sharedImageUrl={sharedImageUrl}
                   onImageGenerated={setSharedImageUrl}
-                  imageProvider={geminiConfigured ? 'gemini' : 'nvidia'}
+                  imageProvider={imageProvider}
                 />
               </Suspense>
             </ErrorBoundary>

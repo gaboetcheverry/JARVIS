@@ -1,6 +1,8 @@
 import { Type, type FunctionDeclaration } from "@google/genai";
 
-export type ChatProvider = "nvidia" | "gemini";
+export type ChatProvider = "nvidia" | "openai" | "gemini";
+export type ImageProvider = "gemini" | "openai" | "nvidia";
+export type TtsProvider = "gemini" | "openai" | "browser";
 
 export interface ModelOption {
   id: string;
@@ -29,8 +31,16 @@ export const NVIDIA_MODEL_OPTIONS: ModelOption[] = [
   { id: "nvidia/nemotron-3.5-bolt-e4b", label: "Nemotron 3.5 Bolt", hint: "Ligero y veloz", provider: "nvidia" },
 ];
 
+export const OPENAI_MODEL_OPTIONS: ModelOption[] = [
+  { id: "gpt-4.1-mini", label: "GPT-4.1 Mini", hint: "Rápido y preciso", provider: "openai" },
+  { id: "gpt-4.1", label: "GPT-4.1", hint: "Máxima capacidad", provider: "openai" },
+  { id: "gpt-4o-mini", label: "GPT-4o Mini", hint: "Económico y ágil", provider: "openai" },
+  { id: "o4-mini", label: "o4-mini", hint: "Razonamiento", provider: "openai" },
+];
+
 export const ALLOWED_CHAT_MODELS = new Set(GEMINI_MODEL_OPTIONS.map((m) => m.id));
 export const ALLOWED_NVIDIA_MODELS = new Set(NVIDIA_MODEL_OPTIONS.map((m) => m.id));
+export const ALLOWED_OPENAI_MODELS = new Set(OPENAI_MODEL_OPTIONS.map((m) => m.id));
 
 export const PAID_ONLY_MODELS = new Set([
   "gemini-4-argon",
@@ -41,18 +51,47 @@ export const PAID_ONLY_MODELS = new Set([
 
 export function getActiveChatProvider(): ChatProvider {
   const explicit = process.env.AI_PROVIDER?.trim().toLowerCase();
-  if (explicit === "nvidia" || explicit === "gemini") {
+  if (explicit === "nvidia" || explicit === "openai" || explicit === "gemini") {
     return explicit;
   }
-  if (process.env.NVIDIA_API_KEY?.trim()) {
-    return "nvidia";
-  }
+  if (process.env.NVIDIA_API_KEY?.trim()) return "nvidia";
+  if (process.env.OPENAI_API_KEY?.trim()) return "openai";
   return "gemini";
+}
+
+export function getActiveImageProvider(): ImageProvider {
+  const explicit = process.env.IMAGE_PROVIDER?.trim().toLowerCase();
+  if (explicit === "gemini" || explicit === "openai" || explicit === "nvidia") {
+    return explicit;
+  }
+  if (process.env.GEMINI_API_KEY?.trim()) return "gemini";
+  if (process.env.OPENAI_API_KEY?.trim()) return "openai";
+  return "nvidia";
+}
+
+export function getActiveTtsProvider(): TtsProvider {
+  const explicit = process.env.TTS_PROVIDER?.trim().toLowerCase();
+  if (explicit === "gemini" || explicit === "openai" || explicit === "browser") {
+    return explicit;
+  }
+  if (process.env.GEMINI_API_KEY?.trim()) return "gemini";
+  if (process.env.OPENAI_API_KEY?.trim()) return "openai";
+  return "browser";
 }
 
 export function getAvailableModelsForProvider(provider: ChatProvider): ModelOption[] {
   if (provider === "gemini") {
     return GEMINI_MODEL_OPTIONS;
+  }
+  if (provider === "openai") {
+    const envModel = process.env.OPENAI_MODEL?.trim();
+    if (envModel && !ALLOWED_OPENAI_MODELS.has(envModel)) {
+      return [
+        { id: envModel, label: envModel, hint: "Personalizado (.env)", provider: "openai" },
+        ...OPENAI_MODEL_OPTIONS,
+      ];
+    }
+    return OPENAI_MODEL_OPTIONS;
   }
   const envModel = process.env.NVIDIA_MODEL?.trim();
   if (envModel && !ALLOWED_NVIDIA_MODELS.has(envModel)) {
@@ -83,6 +122,12 @@ export function resolveChatModel(
     const envModel = process.env.NVIDIA_MODEL?.trim();
     if (envModel) return envModel;
     return options[0]?.id || "nvidia/nemotron-3-ultra-550b-a55b";
+  }
+
+  if (provider === "openai") {
+    const envModel = process.env.OPENAI_MODEL?.trim();
+    if (envModel) return envModel;
+    return "gpt-4.1-mini";
   }
 
   return "gemini-4-hydrogen";

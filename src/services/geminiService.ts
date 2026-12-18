@@ -13,7 +13,9 @@ export class GeminiError extends Error {
   }
 }
 
-export type ChatProvider = 'nvidia' | 'gemini';
+export type ChatProvider = 'nvidia' | 'openai' | 'gemini';
+export type ImageProvider = 'gemini' | 'openai' | 'nvidia';
+export type TtsProvider = 'gemini' | 'openai' | 'browser';
 export type ChatModelId = string;
 
 export interface ModelOption {
@@ -26,9 +28,12 @@ export interface ModelOption {
 export interface PublicAppConfig {
   mapsApiKey: string;
   chatProvider: ChatProvider;
+  imageProvider: ImageProvider;
+  ttsProvider: TtsProvider;
   defaultModel: string;
   availableModels: ModelOption[];
   geminiConfigured: boolean;
+  openaiConfigured: boolean;
   nvidiaConfigured: boolean;
 }
 
